@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f6f7fb">
+<meta name="description" content="Controle pessoal de trabalhos, invoices e pagamentos.">
+<title>MyInvoices</title><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside class="sidebar">
+  <a class="brand" href="#resumo"><span class="brand-mark" aria-hidden="true">▤</span><span>MyInvoices</span></a>
+  <nav aria-label="Seções">
+    <a href="#resumo" data-tab="resumo"><span aria-hidden="true">◫</span>Resumo</a>
+    <a href="#trabalhos" data-tab="trabalhos"><span aria-hidden="true">☷</span>Trabalhos</a>
+    <a href="#invoices" data-tab="invoices"><span aria-hidden="true">▤</span>Invoices</a>
+    <a href="#clientes" data-tab="clientes"><span aria-hidden="true">♙</span>Clientes</a>
+    <a href="#dados" data-tab="dados"><span aria-hidden="true">⚙</span>Dados</a>
+  </nav>
+  <div class="sidebar-footer">Registros neste navegador</div>
+</aside>
+<main id="app" tabindex="-1"></main>
+<dialog id="dialog"><div id="dialog-content"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<input type="file" id="backup-file" accept=".json,application/json" hidden>
+<script type="module" src="app.js"></script>
+</body></html>
