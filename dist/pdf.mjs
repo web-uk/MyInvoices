@@ -61,7 +61,7 @@ export function invoicePdf(invoice) {
   start(true);
   invoice.lines.forEach((line,index)=>{
     const names=wrap(line.site,33);
-    const dates=wrap(line.dates.map(dateLabel).join(", "),35);
+    const dates=line.dates.length ? wrap(line.dates.map(dateLabel).join(", "),35) : [];
     const notes=line.notes.flatMap(note=>wrap(note,35));
     const details=[...dates,...notes];
     const max=Math.max(names.length,details.length);

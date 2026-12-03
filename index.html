@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f6f7fb">
+<meta name="description" content="Personal job, invoice and payment tracking.">
+<title>MyInvoices</title>
+<link rel="apple-touch-icon" sizes="180x180" href="dist/icons/myinvoices-touch.png">
+<link rel="icon" type="image/png" sizes="32x32" href="dist/icons/myinvoices-favicon.png"><link rel="stylesheet" href="dist/style.css">
+</head>
+<body>
+<aside class="sidebar">
+  <a class="brand" href="#resumo"><img class="brand-mark" src="dist/icons/myinvoices-touch.png" alt="" width="35" height="35"><span>MyInvoices</span></a>
+  <nav aria-label="Sections">
+    <a href="#resumo" data-tab="resumo"><span aria-hidden="true">◫</span>Overview</a>
+    <a href="#trabalhos" data-tab="trabalhos"><span aria-hidden="true">☷</span>Jobs</a>
+    <a href="#invoices" data-tab="invoices"><span aria-hidden="true">▤</span>Invoices</a>
+    <a href="#clientes" data-tab="clientes"><span aria-hidden="true">♙</span>Clients</a>
+    <a href="#dados" data-tab="dados"><span aria-hidden="true">⚙</span>Settings</a>
+  </nav>
+  <div class="sidebar-footer">Records stored in this browser</div>
+</aside>
+<main id="app" tabindex="-1"></main>
+<dialog id="dialog"><div id="dialog-content"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<input type="file" id="backup-file" accept=".json,application/json" hidden>
+<script type="module" src="dist/app.js"></script>
+</body></html>

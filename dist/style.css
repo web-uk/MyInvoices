@@ -44,3 +44,8 @@ main{margin-left:222px;min-height:100vh;padding:32px clamp(20px,3.4vw,55px) 45px
   .collection-totals{margin-inline:11px}
   .aging-list,.list-controls{padding-inline:11px}
 }
+.form-grid label,.form-grid input,.form-grid textarea,.form-grid select{min-width:0;max-width:100%}
+.invoice-work-form{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+@media(max-width:600px){.dialog-body .form-grid{grid-template-columns:minmax(0,1fr)}}
+.site-tools{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px;margin-top:9px}
+@media(max-width:400px){.site-tools{grid-template-columns:minmax(0,1fr)}.site-tools button{justify-self:start}}
