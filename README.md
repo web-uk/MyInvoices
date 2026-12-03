@@ -8,6 +8,7 @@ Webapp pessoal para registrar trabalhos, faturar em GBP e acompanhar recebimento
 - Exporte ou importe um backup em **Settings**.
 
 ## Acesso no navegador
+Published with GitHub Pages
 
 [Abra o MyInvoices no GitHub Pages](https://web-uk.github.io/MyInvoices/).
 
