@@ -5,7 +5,11 @@ Webapp pessoal para registrar trabalhos, faturar em GBP e acompanhar recebimento
 - Registre trabalhos por cliente, local, data e tarifa.
 - Gere e edite rascunhos por cliente e mês. Baixe cada invoice em PDF.
 - Registre pagamentos e filtre por status. Veja o saldo por cliente e prazo.
-- Exporte ou importe um backup em **Dados**.
+- Exporte ou importe um backup em **Settings**.
+
+## Acesso no navegador
+
+[Abra o MyInvoices no GitHub Pages](https://web-uk.github.io/MyInvoices/).
 
 ## Execução local
 
