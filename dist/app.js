@@ -1,4 +1,4 @@
-import {KEY,blank,gbp,today,isDay,dateLabel,nextDay,id,jobTotal,paid,outstanding,status,report,moneyInput,makeInvoice,addPayment,nextReference,parseBackup,daysForMonth,receivables,daysOverdue,isMonth,jobPeriod,validJobPeriod,siteChoices,saveSite} from "./model.mjs";
+import {KEY,blank,gbp,today,isDay,dateLabel,nextDay,id,jobTotal,paid,outstanding,status,report,moneyInput,makeInvoice,editIssuedInvoice,addPayment,nextReference,parseBackup,daysForMonth,receivables,daysOverdue,isMonth,jobPeriod,validJobPeriod,siteChoices,saveSite} from "./model.mjs";
 import {invoicePdf} from "./pdf.mjs";
 
 const root = document.querySelector("#app");
@@ -16,9 +16,10 @@ const monthLabel = period => `${months[Number(period.slice(5))-1]} ${period.slic
 const range =  new Set(tabNames);
 let error = "";
 let state = blank();
+let storedRecords;
 try {
-  const stored = localStorage.getItem(KEY);
-  if (stored) state = parseBackup(stored);
+  storedRecords = localStorage.getItem(KEY);
+  if (storedRecords !== null) state = parseBackup(storedRecords);
 } catch {
   error = "Your records could not be loaded. Check your browser storage or import a backup before adding new records.";
 }
@@ -47,10 +48,14 @@ function toast(message) {
   clearTimeout(toastTimeout);
   toastTimeout=setTimeout(()=>box.classList.remove("show"),4300);
 }
-function commit(change) {
+function commit(change, restore=false) {
+  if (localStorage.getItem(KEY)!==storedRecords) throw Error("Your records changed in another window. Reload MyInvoices before saving.");
+  if (error && !restore) throw Error("Your existing records could not be read. Export them before restoring a valid backup.");
   const draft=structuredClone(state);
   const result=change(draft);
-  localStorage.setItem(KEY,JSON.stringify(draft));
+  const updated=JSON.stringify(draft);
+  localStorage.setItem(KEY,updated);
+  storedRecords=updated;
   state=draft;
   error="";
   return result;
@@ -229,9 +234,11 @@ function render() {
   root.innerHTML=(error ? `<div class="notice" role="alert">${error}</div>` : "")+pages[tab]();
 }
 function show(title,body) {
-  modal.innerHTML=`<header class="dialog-head"><h2 id="modal-title">${title}</h2>${button("Close","close","","quiet")}</header><div class="dialog-body">${body}</div>`;
+  modal.innerHTML=`<header class="dialog-head"><h2 id="modal-title" tabindex="-1" autofocus>${title}</h2>${button("Close","close","","quiet")}</header><div class="dialog-body">${body}</div>`;
   dialog.setAttribute("aria-labelledby","modal-title");
   if(!dialog.open) dialog.showModal();
+  modal.querySelector("#modal-title").focus({preventScroll:true});
+  dialog.scrollTop=0;
 }
 function close() { if(dialog.open) dialog.close(); }
 const formError = '<p class="dialog-error" role="alert"></p>';
@@ -354,8 +361,31 @@ function invoiceView(invoice) {
     <div class="actions">${button("Download PDF","download-pdf",invoice.id,"primary")}
     ${typeof navigator.share==="function" ? button("Share PDF","share-pdf",invoice.id):""}
     ${!invoice.issued ? button("Mark as issued","issue",invoice.id)+button("Edit draft","edit-invoice",invoice.id)+button("Delete draft","delete-invoice",invoice.id,"danger") :
-      outstanding(invoice)>0 ? button("Record payment","payment",invoice.id) : ""}</div>
+      button("Edit PDF","edit-issued-invoice",invoice.id)+(outstanding(invoice)>0 ? button("Record payment","payment",invoice.id) : "")}</div>
     ${transaction ? `<details class="details"><summary>Payment history</summary>${table([["Date"],["Amount","num"],["Actions","num"]],transaction)}</details>`:""}`);
+}
+function issuedInvoiceForm(invoice) {
+  show("Edit PDF",`<form data-form="issued-invoice" data-key="${h(invoice.id)}">
+    <p class="form-note"><strong>${h(invoice.number)}</strong> · ${h(invoice.client.name)}</p>
+    <p class="muted form-note">Save your corrections, then download or share the updated PDF. Any copies already sent stay as they were.</p>
+    <div class="form-grid">
+      ${field("Invoice date","date",invoice.date,"required","date")}
+      ${field("Due date","due",invoice.due,"required","date")}
+      ${field("Purchase order (optional)","order",invoice.order,'maxlength="100"')}
+      ${field("Subject (optional)","subject",invoice.subject,'maxlength="150"')}
+    </div>
+    ${invoice.lines.map((line,index)=>`<fieldset class="invoice-line-editor" data-issued-line>
+      <legend>Line ${index+1}</legend>
+      <div class="form-grid">
+        ${area("Description","description",line.site,"required")}
+        ${field("Quantity","quantity",line.qty,'required min="0.01" max="1000000" step="0.01"',"number")}
+        ${field("Rate (£)","line-rate",(line.rate/100).toFixed(2),'required inputmode="decimal"')}
+        <div class="span">${field("Service dates (optional)","service-dates",line.dates.map(dateLabel).join(", "),'placeholder="DD/MM/YYYY, DD/MM/YYYY"')}</div>
+        ${area("Service notes (optional)","service-notes",line.notes.join("\n"))}
+      </div>
+    </fieldset>`).join("")}
+    <div class="actions"><button class="primary">Save changes</button>${button("Cancel","view-invoice",invoice.id)}</div>${formError}
+  </form>`);
 }
 function paymentForm(invoice) {
   show("Record payment",`<form data-form="payment" data-key="${h(invoice.id)}"><p class="muted form-note">Balance of ${gbp(outstanding(invoice))} on invoice ${h(invoice.number)}.</p><div class="form-grid">
@@ -414,6 +444,7 @@ const actions = {
     if(draft && !draft.issued) invoiceForm(draft);
   },
   "view-invoice":key=>invoiceView(findInvoice(key)),
+  "edit-issued-invoice":key=>issuedInvoiceForm(findInvoice(key)),
   payment:key=>paymentForm(findInvoice(key)),
   "download-pdf":key=>{const file=fileFor(findInvoice(key));download(file,file.name);},
   "share-pdf":async key=>{
@@ -443,7 +474,7 @@ const actions = {
     save(draft=>{const target=draft.invoices.find(i=>i.id===invoice.id);target.payments=target.payments.filter(p=>p.id!==key);},"Payment removed.");
     invoiceView(findInvoice(invoice.id));
   },
-  "export-backup":()=>download(new Blob([JSON.stringify(state,null,2)],{type:"application/json"}),`MyInvoices-${today()}.json`),
+  "export-backup":()=>download(new Blob([error && typeof storedRecords==="string" ? storedRecords : JSON.stringify(state,null,2)],{type:"application/json"}),`MyInvoices-${today()}.json`),
   "import-backup":()=>fileInput.click()
 };
 document.addEventListener("click", async event=>{
@@ -538,6 +569,20 @@ const forms = {
     navigate("invoices");
     invoiceView(invoice);
   },
+  "issued-invoice"(data,key,form) {
+    const edits=Array.from(form.querySelectorAll("[data-issued-line]"),line=>({
+      site:line.querySelector('[name="description"]').value.trim(),
+      qty:line.querySelector('[name="quantity"]').value,
+      rate:line.querySelector('[name="line-rate"]').value,
+      dates:line.querySelector('[name="service-dates"]').value.trim(),
+      notes:line.querySelector('[name="service-notes"]').value
+    }));
+    save(draft=>{
+      const index=draft.invoices.findIndex(i=>i.id===key);
+      draft.invoices[index]=editIssuedInvoice(draft.invoices[index],data,edits);
+    },"Invoice updated. Your revised PDF is ready.");
+    invoiceView(findInvoice(key));
+  },
   payment(data,key) {
     save(draft=>addPayment(draft.invoices.find(i=>i.id===key),moneyInput(data.amount),data.date),"Payment recorded.");
     invoiceView(findInvoice(key));
@@ -558,9 +603,11 @@ fileInput.addEventListener("change",async()=>{
   try {
     if(file.size>10_000_000) throw Error("The backup file must be 10 MB or less.");
     const backup=parseBackup(await file.text());
-    if((state.clients.length || state.jobs.length || state.invoices.length || state.settings.name) &&
+    if((error || state.clients.length || state.jobs.length || state.invoices.length || state.settings.name) &&
       !window.confirm("Replace the records in this browser with this backup?")) return;
-    save(draft=>Object.assign(draft,backup),"Backup imported.");
+    commit(draft=>Object.assign(draft,backup),true);
+    render();
+    toast("Backup imported.");
   } catch(e) { toast(e.message || "Could not import the backup."); }
 });
 window.addEventListener("hashchange",render);

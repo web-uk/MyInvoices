@@ -49,3 +49,42 @@ main{margin-left:222px;min-height:100vh;padding:32px clamp(20px,3.4vw,55px) 45px
 @media(max-width:600px){.dialog-body .form-grid{grid-template-columns:minmax(0,1fr)}}
 .site-tools{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px;margin-top:9px}
 @media(max-width:400px){.site-tools{grid-template-columns:minmax(0,1fr)}.site-tools button{justify-self:start}}
+
+.invoice-line-editor {
+  margin: 14px 0 0;
+  padding: 12px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.invoice-line-editor legend { font-weight: 650; }
+
+@media (max-width: 710px) {
+  /* Keep iOS form controls at the native focus-zoom threshold. */
+  input, select, textarea { font-size: max(16px, 1rem); }
+  input[type="date"], input[type="month"] { min-width: 0; max-width: 100%; }
+  .sidebar { padding-top: calc(13px + env(safe-area-inset-top)); }
+  .sidebar nav a { white-space: normal; text-align: center; overflow-wrap: anywhere; }
+  .table-scroll { max-width: 100%; }
+  .work-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .work-table tbody, .work-table tr { display: block; }
+  .work-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    align-items: center;
+    padding: 10px 11px;
+    border-top: 1px solid var(--line);
+  }
+  .work-table tr td { padding: 0; border: 0; }
+  .work-table td:first-child { flex: 0 0 100%; min-width: 0; overflow-wrap: anywhere; }
+  .work-table td:last-child:not(:nth-child(4)) { margin-inline-start: auto; }
+  .dialog-body td:first-child { overflow-wrap: anywhere; }
+  dialog { overscroll-behavior: contain; }
+}

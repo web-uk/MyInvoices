@@ -91,6 +91,28 @@ export function makeInvoice(state, form) {
     jobs:[...ids], lines, total:lines.reduce((a,b)=>a+b.amount,0), issued:false, payments:[]
   };
 }
+export function editIssuedInvoice(invoice, fields, edits) {
+  if (!invoice?.issued) throw Error("Open an issued invoice to edit its PDF.");
+  const {date,due,order,subject}=fields;
+  if (!isDay(date) || !isDay(due) || due<date) throw Error("Enter an invoice date and a due date on or after it.");
+  if (edits.length!==invoice.lines.length) throw Error("The invoice lines have changed. Reopen the editor.");
+  const lines=invoice.lines.map((original,index)=>{
+    const {site,dates:dateList,notes:noteText}=edits[index];
+    const qty=Number(edits[index].qty);
+    const rate=moneyInput(edits[index].rate);
+    const dates=dateList ? dateList.split(",").map(value=>value.trim().split("/").reverse().join("-")) : [];
+    if (!site || !quantity(qty) || Math.round(qty*100)/100!==qty) throw Error("Enter a description and a positive quantity with up to two decimal places for each line.");
+    if (!dates.every(isDay)) throw Error("Enter service dates as DD/MM/YYYY, separated by commas.");
+    const notes=noteText===original.notes.join("\n") ? original.notes : noteText.split("\n").filter(Boolean);
+    // Keep amounts from grouped jobs when their displayed quantity and rate are unchanged.
+    const amount=qty===original.qty && rate===original.rate ? original.amount : jobTotal({qty,rate});
+    return {...original,site,qty,rate,amount,dates,notes};
+  });
+  const total=lines.reduce((sum,line)=>sum+line.amount,0);
+  if (!Number.isSafeInteger(total)) throw Error("The invoice total is too large.");
+  if (total<paid(invoice)) throw Error("The revised total cannot be lower than the payments already recorded.");
+  return {...invoice,date,due,order,subject,lines,total};
+}
 export function addPayment(invoice, amount, date) {
   if (!invoice.issued || !Number.isSafeInteger(amount) || amount <= 0 || amount > outstanding(invoice) || !isDay(date)) throw Error("Enter a payment date and a positive amount no greater than the outstanding balance.");
   invoice.payments.push({id:id(),amount,date});
