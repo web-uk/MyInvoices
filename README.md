@@ -3,7 +3,7 @@
 Webapp pessoal para registrar trabalhos, faturar em GBP e acompanhar recebimentos.
 
 - Registre trabalhos por cliente, local, data e tarifa.
-- Gere e edite rascunhos por cliente e mês. Em invoices já emitidas, use **Edit PDF** para atualizar os detalhes e baixe a versão corrigida.
+- Gere e edite rascunhos por cliente e mês. Em invoices já emitidas, use **Edit PDF** para corrigir os dados do documento, adicionar ou retirar trabalhos e baixar a versão corrigida. Trabalhos retirados ficam disponíveis novamente em **Jobs**.
 - Registre pagamentos e filtre por status. Veja o saldo por cliente e prazo.
 - Exporte ou importe um backup em **Settings**.
 

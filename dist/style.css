@@ -88,3 +88,14 @@ main{margin-left:222px;min-height:100vh;padding:32px clamp(20px,3.4vw,55px) 45px
   .dialog-body td:first-child { overflow-wrap: anywhere; }
   dialog { overscroll-behavior: contain; }
 }
+
+.issued-section {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.issued-section summary { cursor: pointer; font-weight: 650; }
+.issued-section summary + .form-grid { margin-top: 12px; }
+.invoice-line-editor > .actions { margin-bottom: 8px; }
+.issued-linked-jobs { padding-inline-start: 18px; overflow-wrap: anywhere; }

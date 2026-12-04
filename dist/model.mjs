@@ -75,43 +75,84 @@ export function makeInvoice(state, form) {
   if (!isDay(date) || !isDay(due) || due < date) throw Error("Enter an invoice date and a due date on or after it.");
   if (!number.trim() || state.invoices.some(item => item.number.toLowerCase() === number.trim().toLowerCase())) throw Error("Enter a unique invoice number.");
   if (!source.length || new Set(ids).size !== ids.length || source.some(job => !job || used.has(job.id) || job.client !== clientId || jobPeriod(job) !== period)) throw Error("Select available jobs for this client and service month.");
-  const groups = new Map();
-  for (const job of source.sort((a,b) => a.date.localeCompare(b.date))) {
-    const key = JSON.stringify([job.site.toLocaleLowerCase("en-GB"), job.rate]);
-    if (!groups.has(key)) groups.set(key,{site:job.site,rate:job.rate,qty:0,amount:0,dates:[],notes:[]});
-    const line = groups.get(key);
-    line.qty = Math.round((line.qty + job.qty) * 100) / 100;
-    line.amount += jobTotal(job);
-    if (job.date && !line.dates.includes(job.date)) line.dates.push(job.date);
-    if (job.note) line.notes.push(job.date ? `${dateLabel(job.date)}: ${job.note}` : job.note);
-  }
-  const lines = [...groups.values()];
+  const lines = invoiceLinesForJobs(source);
   return {
     id:id(), number:number.trim(), date, due, period, order:order.trim(), subject:subject.trim(), client:{...client}, sender:{...state.settings},
     jobs:[...ids], lines, total:lines.reduce((a,b)=>a+b.amount,0), issued:false, payments:[]
   };
 }
-export function editIssuedInvoice(invoice, fields, edits) {
+export function invoiceLinesForJobs(source) {
+  const groups = new Map();
+  for (const job of [...source].sort((a,b) => a.date.localeCompare(b.date))) {
+    const key = JSON.stringify([job.site.toLocaleLowerCase("en-GB"), job.rate]);
+    if (!groups.has(key)) groups.set(key,{site:job.site,rate:job.rate,qty:0,amount:0,dates:[],notes:[],jobs:[]});
+    const line = groups.get(key);
+    line.jobs.push(job.id);
+    line.qty = Math.round((line.qty + job.qty) * 100) / 100;
+    line.amount += jobTotal(job);
+    if (job.date && !line.dates.includes(job.date)) line.dates.push(job.date);
+    if (job.note) line.notes.push(job.date ? `${dateLabel(job.date)}: ${job.note}` : job.note);
+  }
+  return [...groups.values()];
+}
+
+export function issuedLineSources(state, invoice) {
+  if (invoice.lines.every(line=>Array.isArray(line.jobs))) return invoice.lines;
+  const jobs = invoice.jobs.map(key=>state.jobs.find(job=>job.id===key)).filter(Boolean);
+  const groups = invoiceLinesForJobs(jobs);
+  // Older editors kept the order of the original job groups even when editing their descriptions and rates.
+  return invoice.lines.map((line,index)=>({
+    ...line, jobs:groups.length===invoice.lines.length ? groups[index].jobs : []
+  }));
+}
+
+function reviseLine(original, edit) {
+  const {site,dates:dateList,notes:noteText}=edit;
+  const qty=Number(edit.qty);
+  const rate=moneyInput(edit.rate);
+  const dates=dateList ? dateList.split(",").map(value=>value.trim().split("/").reverse().join("-")) : [];
+  if (!site || !quantity(qty) || Math.round(qty*100)/100!==qty) throw Error("Enter a description and a positive quantity with up to two decimal places for each line.");
+  if (!dates.every(isDay)) throw Error("Enter service dates as DD/MM/YYYY, separated by commas.");
+  const notes=original && noteText===original.notes.join("\n") ? original.notes : noteText.split("\n").filter(Boolean);
+  const sameAmounts=original && qty===original.qty && rate===original.rate;
+  return {site,qty,rate,amount:sameAmounts ? original.amount : jobTotal({qty,rate}),dates,notes,jobs:original?.jobs ?? []};
+}
+
+export function editIssuedInvoice(state, invoice, fields, edits, retainedLinks) {
   if (!invoice?.issued) throw Error("Open an issued invoice to edit its PDF.");
-  const {date,due,order,subject}=fields;
-  if (!isDay(date) || !isDay(due) || due<date) throw Error("Enter an invoice date and a due date on or after it.");
-  if (edits.length!==invoice.lines.length) throw Error("The invoice lines have changed. Reopen the editor.");
-  const lines=invoice.lines.map((original,index)=>{
-    const {site,dates:dateList,notes:noteText}=edits[index];
-    const qty=Number(edits[index].qty);
-    const rate=moneyInput(edits[index].rate);
-    const dates=dateList ? dateList.split(",").map(value=>value.trim().split("/").reverse().join("-")) : [];
-    if (!site || !quantity(qty) || Math.round(qty*100)/100!==qty) throw Error("Enter a description and a positive quantity with up to two decimal places for each line.");
-    if (!dates.every(isDay)) throw Error("Enter service dates as DD/MM/YYYY, separated by commas.");
-    const notes=noteText===original.notes.join("\n") ? original.notes : noteText.split("\n").filter(Boolean);
-    // Keep amounts from grouped jobs when their displayed quantity and rate are unchanged.
-    const amount=qty===original.qty && rate===original.rate ? original.amount : jobTotal({qty,rate});
-    return {...original,site,qty,rate,amount,dates,notes};
+  const {number,date,due,period,order,subject,sender,client}=fields;
+  if (!isDay(date) || !isDay(due) || due<date || !isMonth(period)) throw Error("Check the work period, invoice date and due date.");
+  if (!number || state.invoices.some(item=>item.id!==invoice.id && item.number.toLowerCase()===number.toLowerCase())) throw Error("Enter a unique invoice number.");
+  if (!sender.name || !sender.address || !client.name || !client.address) throw Error("Enter both names and billing addresses under Billing and payment details.");
+  if (!edits.length) throw Error("Keep at least one line on the invoice.");
+  const newJobs=[];
+  const otherJobs=new Set(state.invoices.filter(item=>item.id!==invoice.id).flatMap(item=>item.jobs));
+  const originalJobs=new Set(invoice.jobs);
+  const jobsById=new Map(state.jobs.map(job=>[job.id,job]));
+  const lines=edits.map(({original,values})=>{
+    const line=reviseLine(original,values);
+    if (!original) {
+      const singleDate = line.dates.length===1 && line.dates[0].startsWith(period) ? line.dates[0] : "";
+      const note=[singleDate ? "" : line.dates.map(dateLabel).join(", "), ...line.notes].filter(Boolean).join("\n");
+      const job={id:id(),client:invoice.client.id,period,date:singleDate,site:line.site,note,qty:line.qty,rate:line.rate};
+      newJobs.push(job);
+      line.jobs=[job.id];
+    }
+    return line;
   });
+  const linked=[...lines.flatMap(line=>line.jobs),...retainedLinks];
+  const added=new Set(newJobs.map(job=>job.id));
+  if (!distinct(linked) || linked.some(key=>{
+    if (added.has(key)) return false;
+    const job=jobsById.get(key);
+    return !job || otherJobs.has(key) || (!originalJobs.has(key) && (job.client!==invoice.client.id || jobPeriod(job)!==period));
+  })) throw Error("A linked job is unavailable. Choose unbilled jobs for this client and work period.");
   const total=lines.reduce((sum,line)=>sum+line.amount,0);
   if (!Number.isSafeInteger(total)) throw Error("The invoice total is too large.");
   if (total<paid(invoice)) throw Error("The revised total cannot be lower than the payments already recorded.");
-  return {...invoice,date,due,order,subject,lines,total};
+  state.jobs.push(...newJobs);
+  return {...invoice,number,date,due,period,order,subject,client:{...invoice.client,...client},
+    sender:{...invoice.sender,...sender},jobs:linked,lines,total};
 }
 export function addPayment(invoice, amount, date) {
   if (!invoice.issued || !Number.isSafeInteger(amount) || amount <= 0 || amount > outstanding(invoice) || !isDay(date)) throw Error("Enter a payment date and a positive amount no greater than the outstanding balance.");
@@ -157,7 +198,9 @@ export function parseBackup(text) {
     list(invoices,i=>record(i) && ["id","number"].every(k=>string(i[k])) && isDay(i.date) && isDay(i.due) && i.due>=i.date &&
       isMonth(i.period) && (i.order===undefined || string(i.order)) && (i.subject===undefined || string(i.subject)) && customer(i.client) && profile(i.sender) && typeof i.issued==="boolean" &&
       cents(i.total) && list(i.jobs,j=>string(j) && jobs.some(item=>item.id===j)) &&
-      list(i.lines,l=>record(l) && string(l.site) && cents(l.rate) && quantity(l.qty) && cents(l.amount) && list(l.dates,isDay) && list(l.notes,string)) &&
+      list(i.lines,l=>record(l) && string(l.site) && cents(l.rate) && quantity(l.qty) && cents(l.amount) && list(l.dates,isDay) && list(l.notes,string) &&
+        (l.jobs===undefined || list(l.jobs,key=>i.jobs.includes(key)))) &&
+      distinct(i.lines.flatMap(line=>line.jobs ?? [])) &&
       list(i.payments,p=>record(p) && string(p.id) && cents(p.amount) && p.amount>0 && isDay(p.date)) &&
       (i.issued || !i.payments.length) && i.lines.length>0 && i.total===i.lines.reduce((sum,l)=>sum+l.amount,0) && paid(i)<=i.total) &&
     distinct(invoices.map(i=>i.id)) && distinct(invoices.map(i=>i.number.toLowerCase())) && distinct(invoices.flatMap(i=>i.jobs));
