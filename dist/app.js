@@ -1,13 +1,15 @@
-import {KEY,blank,gbp,today,isDay,dateLabel,nextDay,id,jobTotal,paid,outstanding,status,report,moneyInput,makeInvoice,makeReplacementDraft,canReplace,issueInvoice,preservePublished,paymentHistory,reversePayment,superseded,addPayment,nextReference,parseBackup,daysForMonth,receivables,daysOverdue,isMonth,jobPeriod,validJobPeriod,siteChoices,saveSite} from "./model.mjs?v=2";
-import {invoicePdf,usesUnicode} from "./pdf.mjs?v=2";
+import {books,appendBook,taxYear,inYear,yearLabel,ledger,balanceRows,bankAmount,addEntry,creditBalance,addCredit,refundable,bankPreview,bankReview,reviewStatus,validateBooks,preserveBooks,csv} from "./books.mjs?v=3";
+import {zip} from "./archive.mjs?v=3";
+import {KEY,blank,gbp,today,isDay,dateLabel,nextDay,id,jobTotal,paid,outstanding,status,report,moneyInput,makeInvoice,makeReplacementDraft,canReplace,issueInvoice,preservePublished,paymentHistory,reversePayment,superseded,addPayment,nextReference,parseBackup,daysForMonth,receivables,daysOverdue,isMonth,jobPeriod,validJobPeriod,siteChoices,saveSite} from "./model.mjs?v=3";
+import {invoicePdf,usesUnicode} from "./pdf.mjs?v=3";
 
 const root = document.querySelector("#app");
 const dialog = document.querySelector("#dialog");
 const modal = document.querySelector("#dialog-content");
 const fileInput = document.querySelector("#backup-file");
 const months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
-const tabNames = ["resumo","trabalhos","invoices","clientes","dados"];
-const columns = ["Work completed","Invoiced by service month","Received by payment date","Balance by service month"];
+const tabNames = ["resumo","trabalhos","invoices","accounting","clientes","dados"];
+const columns = ["Work completed","Invoiced by service month","Received by payment date (gross)","Balance by service month"];
 const entity = {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"};
 const h = text => String(text ?? "").replace(/[&<>"']/g, character=>entity[character]);
 const button = (label,action,key="",variant="") => `<button type="button" class="${variant}" data-action="${action}" data-key="${h(key)}">${label}</button>`;
@@ -19,7 +21,11 @@ let state = blank();
 let storedRecords;
 try {
   storedRecords = localStorage.getItem(KEY);
-  if (storedRecords !== null) state = parseBackup(storedRecords);
+  if (storedRecords !== null) {
+    const restored=parseBackup(storedRecords);
+    validateBooks(restored);
+    state=restored;
+  }
 } catch {
   error = "Your records could not be loaded. Check your browser storage or import a backup before adding new records.";
 }
@@ -29,7 +35,8 @@ let jobsMonth = month;
 let toastTimeout;
 const invoiceFilters = {status:"all", search:"", year:"", month:""};
 const jobFilters = {search:"",client:"",billing:""};
-let pendingBackup;
+let pendingBackup,pendingBank;
+let accountingYear=taxYear(today()), accountingActivity="", accountingTab="transactions";
 const customerFilters = {open:false,search:""};
 const fold = value => value.normalize("NFD").replace(/\p{Diacritic}/gu,"").toLowerCase();
 const searchField = (label,key,value,placeholder) =>
@@ -58,7 +65,10 @@ function commit(change, restore=false) {
   const result=change(draft);
   if(restore) draft=result;
   preservePublished(state,draft);
+  preserveBooks(state,draft);
+  validateBooks(draft);
   const updated=JSON.stringify(draft);
+  if(new Blob([updated]).size>9_800_000) throw Error("Browser records are near the backup limit. Download a backup and reduce new attachment sizes.");
   localStorage.setItem(KEY,updated);
   storedRecords=updated;
   state=draft;
@@ -250,12 +260,107 @@ function clientView(client) {
 }
 const field = (label,name,value="",attributes="",type="text") => `<label><span>${label}</span><input type="${type}" name="${name}" value="${h(value)}" ${attributes}></label>`;
 const area = (label,name,value="",attributes="") => `<label class="span"><span>${label}</span><textarea rows="3" name="${name}" ${attributes}>${h(value)}</textarea></label>`;
+function accountingRows() {
+  return ledger(state).filter(row=>inYear(row.date,accountingYear) && (!accountingActivity || row.activity===accountingActivity));
+}
+function accountantCSV(rows) {
+  return csv([["Date","Activity","Type","Category","Description","Amount GBP","Bank GBP","CIS withheld GBP","Reference"],
+    ...rows.map(row=>[row.date,row.activity,row.kind,row.category,row.description,row.amount/100,bankAmount(row)/100,(row.cis ?? 0)/100,row.reference])]);
+}
+function accountingPage() {
+  const rows=accountingRows();
+  const totals=balanceRows(rows);
+  const from=accountingYear+"-04-06", to=Number(accountingYear)+1+"-04-05";
+  const data=books(state);
+  const years=[...new Set([taxYear(today()),accountingYear,...ledger(state).map(row=>taxYear(row.date)),
+    ...data.bank.map(row=>taxYear(row.date)),...data.closes.map(row=>row.year)])].sort((a,b)=>b-a);
+  const activities=[...new Set(ledger(state).map(row=>row.activity).filter(Boolean))].sort();
+  const latest=new Map(data.matches.map(match=>[match.bank,match]));
+  const byId=new Map(ledger(state).map(row=>[row.id,row]));
+  const bank=data.bank.filter(row=>inYear(row.date,accountingYear)).sort((a,b)=>b.date.localeCompare(a.date));
+  const pending=bank.filter(row=>["Unreviewed","Review again"].includes(reviewStatus(latest.get(row.id),row,byId))).length;
+  const closes=data.closes.filter(item=>item.year===accountingYear && item.activity===accountingActivity);
+  const expired=closes.length && closes.at(-1).csv!==accountantCSV(rows);
+  const amount=row=>gbp((row.kind==="income" ? 1 : row.kind==="expense" || row.kind==="refund" ? -1 : 1)*row.amount);
+  const tx=rows.map(row=>`<tr><td>${dateLabel(row.date)}</td><td>${h(row.description)}<span class="cell-detail">${h(row.category)}${row.activity ? " · "+h(row.activity) : ""}</span></td>
+    <td>${h(({income:"Income",expense:"Expense",transfer:"Transfer",advance:"Unallocated",refund:"Refund"})[row.kind])}</td><td class="num">${amount(row)}</td>
+    <td>${row.attachment ? button("Receipt","download-evidence",row.id,"quiet inline") : ""}${row.kind==="advance" ? button("Allocate","allocate-receipt",row.id,"quiet inline") : ""}${!row.invoice ? button("Correct","book-correction",row.id,"quiet inline") : ""}</td></tr>`).join("");
+  const bankRows=bank.map(row=>`<tr><td>${dateLabel(row.date)}</td><td>${h(row.description)}<span class="cell-detail">${h(row.account)}</span></td>
+    <td class="num">${gbp(row.amount)}</td><td>${pill(reviewStatus(latest.get(row.id),row,byId))}</td><td>${button("Review","review-bank",row.id,"quiet inline")}</td></tr>`).join("");
+  const closeRows=closes.map((item,index)=>`<tr><td>Version ${index+1}</td><td>${dateLabel(item.date)}</td><td>${button("Download CSV","download-close",item.id)}</td></tr>`).join("");
+  return heading("Accounting","Track money in and out by UK tax year.",button("+ Transaction","add-entry","","primary"))+
+    `<section class="accounting-scope"><div><h2>${yearLabel(accountingYear)} tax year</h2><p class="muted">${dateLabel(from)} – ${dateLabel(to)} · GBP</p></div>
+    <div class="filters"><label><span>Tax year</span><select id="accounting-year" aria-label="Tax year">${years.map(year=>`<option value="${year}" ${year===accountingYear?"selected":""}>${yearLabel(year)}</option>`).join("")}</select></label>
+    <label><span>Activity</span><select id="accounting-activity" aria-label="Activity"><option value="">All activities</option>${activities.map(activity=>`<option ${activity===accountingActivity?"selected":""}>${h(activity)}</option>`).join("")}</select></label></div></section>
+    <section class="metrics" aria-label="Tax year totals">${[["Income after refunds",totals.income],["Business expenses",totals.expenses],["Recorded cash result",totals.income-totals.expenses],["CIS withheld",totals.cis]]
+      .map(([label,value])=>`<article class="metric"><span>${label}</span><strong>${gbp(value)}</strong></article>`).join("")}</section>
+    <div class="filter-chips accounting-tabs" role="group" aria-label="Accounting sections">${[["transactions","Transactions"],["bank","Bank review"],["exports","Year-end"]].map(([name,label])=>
+      `<button data-action="accounting-tab" data-key="${name}" aria-pressed="${accountingTab===name}">${label}</button>`).join("")}</div>
+    ${accountingTab==="transactions" ? `<section class="panel"><div class="panel-head"><h2>Cash book</h2>${button("Export CSV","export-accountant")}</div>
+      ${rows.length ? table([["Date"],["Transaction"],["Type"],["Amount","num"],["Evidence"]],tx,"accounting-table") :
+        empty("No transactions in this view","Record income or expenses here. Invoice payments appear automatically.")}</section>` :
+      accountingTab==="bank" ? `<section class="panel"><div class="panel-head"><div><h2>Bank review</h2><p class="small muted">${pending} to review · all activities this tax year</p></div>${button("Import statement","import-bank","","primary")}</div>
+      ${bank.length ? table([["Date"],["Statement line"],["Amount","num"],["Status"],["Actions"]],bankRows,"accounting-table bank-table") :
+        empty("No statement lines","Import a CSV to match deposits and expenses against the cash book.")}</section>` :
+      `<section class="panel"><div class="panel-head"><div><h2>Year-end records</h2><p class="small muted">Save a dated cash book version and download records for review.</p></div></div>
+        <div class="form-body"><div class="actions">${button("Save closing version","save-close")}${button("Download accountant pack","export-pack","","primary")}${button("Download full backup","export-backup")}</div>
+        ${expired ? '<p class="form-note">The cash book has changed since the last saved version.</p>' : ""}
+        ${pending ? `<p class="form-note">${pending} statement lines still need review for this tax year.</p>` : ""}
+        <p class="muted small form-note">Cash-basis records in GBP for accountant review. Tax adjustments, VAT and submission are handled separately.</p></div>
+        ${closes.length ? table([["Version"],["Saved on"],["File"]],closeRows) : ""}</section>`}`;
+}
+
+function entryForm() {
+  show("Record transaction",`<form data-form="book-entry" id="cash-entry"><div class="form-grid">
+    <label><span>Type</span><select name="kind"><option value="expense">Expense</option><option value="income">Other income</option><option value="transfer">Transfer / personal</option><option value="advance">Unallocated receipt</option></select></label>
+    <label class="transfer-direction"><span>Transfer direction</span><select name="direction"><option value="in">Money in</option><option value="out">Money out</option></select></label>
+    ${field("Payment date","date",today(),`required max="${today()}"`,"date")}
+    ${field("Amount (£)","amount","","required inputmode='decimal'")}
+    ${field("Activity (optional)","activity","","maxlength=100")}
+    ${field("Category","category","","required maxlength=100 list='book-categories'")}
+    ${field("Reference (optional)","reference","","maxlength=140")}
+    ${area("Description","description","","required maxlength=250")}
+    <label class="span"><span>Evidence (optional, up to 500 KB)</span><input type="file" name="evidence" accept="image/jpeg,image/png,application/pdf"></label>
+    </div><datalist id="book-categories"><option>Sales</option><option>Materials</option><option>Travel</option><option>Office costs</option><option>Insurance</option><option>Professional fees</option><option>Bank charges</option><option>Other</option></datalist>
+    ${formError}<div class="actions"><button class="primary">Save transaction</button></div></form>`);
+}
+function bankForm() {
+  show("Import bank statement",`<form data-form="bank-import"><p class="muted form-note">Use the template or rearrange your bank CSV. Deposits are positive and withdrawals negative. Keep the same account label and include bank IDs when available.</p>
+    <div class="actions">${button("Download CSV template","bank-template")}</div>
+    ${field("Account label","account","","required maxlength=100")}
+    <label><span>Statement CSV</span><input name="statement" type="file" accept=".csv,text/csv" required></label>
+    ${formError}<div class="actions"><button class="primary">Preview statement</button></div></form>`);
+}
+function reviewBank(key) {
+  const bank=books(state).bank.find(row=>row.id===key);
+  const latest=new Map(books(state).matches.map(match=>[match.bank,match]));
+  const existing=latest.get(key);
+  const used=new Set([...latest.values()].filter(match=>match.bank!==key).flatMap(match=>match.keys));
+  const rows=ledger(state).filter(row=>!used.has(row.id) && Math.sign(bankAmount(row))===Math.sign(bank.amount) &&
+    (existing?.keys.includes(row.id) || Math.abs(Date.parse(row.date)-Date.parse(bank.date))<=31*86400000));
+  show("Review bank line",`<form data-form="bank-review" data-key="${h(key)}"><p>${h(bank.description)} · <strong>${gbp(bank.amount)}</strong> · ${dateLabel(bank.date)}</p>
+    <p class="muted small form-note">Select entries that add up to this line, or leave them unchecked and explain the difference.</p>
+    <div class="check-list">${rows.map(row=>`<label><input type="checkbox" name="entry" value="${h(row.id)}" ${existing?.keys.includes(row.id)?"checked":""}><span>${h(row.description)} · ${dateLabel(row.date)}</span><strong class="num">${gbp(bankAmount(row))}</strong></label>`).join("") || '<p class="small muted">No available entries within 31 days.</p>'}</div>
+    ${area("Explanation","reason",existing?.reason ?? "","required maxlength=300")}
+    ${formError}<div class="actions"><button class="primary">Save bank review</button></div></form>`);
+}
+function creditDocument(credit) {
+  const invoice=findInvoice(credit.invoice);
+  return {...invoice,creditNote:true,documentVersion:2,number:credit.number,date:credit.date,replacesNumber:invoice.number,
+    subject:"",order:"",total:credit.amount,lines:[{site:credit.reason,qty:1,rate:credit.amount,amount:credit.amount,dates:[],notes:[]}]};
+}
+function evidenceBlob(attachment) {
+  return new Blob([Uint8Array.from(atob(attachment.data),char=>char.charCodeAt(0))],{type:attachment.type});
+}
+
 function settingsPage() {
   const s=state.settings;
   return heading("Settings","Manage the details used on your invoices.")+
     `<div class="settings-grid"><section class="panel"><div class="panel-head"><h2>Business and invoicing details</h2></div>
     <form class="form-body" data-form="settings"><div class="form-grid">
     ${field("Name or company","name",s.name,'required maxlength="100"')}
+    ${field("Trading name (optional)","tradingName",s.tradingName,'maxlength="100"')}
+    ${area("Address for legal notices (optional)","legalAddress",s.legalAddress,'maxlength="250"')}
     ${field("Email or phone number","contact",s.contact,'maxlength="100"')}
     ${area("Postal address","address",s.address,'required maxlength="250"')}
     ${field("Default rate (£)","rate",(s.rate/100).toFixed(2),'required inputmode="decimal"')}
@@ -276,7 +381,7 @@ function render() {
     if(anchor.dataset.tab===tab) anchor.setAttribute("aria-current","page");
     else anchor.removeAttribute("aria-current");
   });
-  const pages={resumo:overview,trabalhos:jobsPage,invoices:invoicePage,clientes:clientsPage,dados:settingsPage};
+  const pages={resumo:overview,trabalhos:jobsPage,invoices:invoicePage,accounting:accountingPage,clientes:clientsPage,dados:settingsPage};
   root.innerHTML=(error ? `<div class="notice" role="alert">${error}</div>` : "")+pages[tab]();
 }
 function show(title,body) {
@@ -286,7 +391,7 @@ function show(title,body) {
   modal.querySelector("#modal-title").focus({preventScroll:true});
   dialog.scrollTop=0;
 }
-function close() { pendingBackup=undefined; if(dialog.open) dialog.close(); }
+function close() { pendingBackup=undefined; pendingBank=undefined; if(dialog.open) dialog.close(); }
 const formError = '<p class="dialog-error" role="alert"></p>';
 function clientForm(client={}) {
   show(client.id?"Edit client":"New client",`<form data-form="client" data-key="${h(client.id)}"><div class="form-grid">
@@ -403,25 +508,34 @@ function invoiceForm(draft) {
 function invoiceView(invoice) {
   if(usesUnicode(invoice)) invoiceFont().catch(()=>{});
   const balance=outstanding(state,invoice);
+  const credits=books(state).credits.filter(row=>row.invoice===invoice.id);
+  const deliveries=books(state).deliveries.filter(row=>row.invoice===invoice.id);
   const rows=invoice.lines.map(line=>`<tr><td>${h(line.site)}<span class="cell-detail">${[line.dates.map(dateLabel).join(", "), ...line.notes].filter(Boolean).map(h).join("<br>")}</span></td><td class="num">${line.qty}</td><td class="num">${gbp(line.amount)}</td></tr>`).join("");
   const replaced=superseded(state,invoice);
   const replacement=replaced ? state.invoices.find(item=>item.issued && item.replaces===invoice.id) : undefined;
   const transaction=paymentHistory(state,invoice).map(p=>`<tr><td>${dateLabel(p.date)}${p.reference ? `<span class="cell-detail">${h(p.reference)}</span>` : ""}
     ${p.reversal ? `<span class="cell-detail">Reversed ${dateLabel(p.reversal.date)} · ${h(p.reversal.reason)}</span>` : p.date>today() ? `<span class="cell-detail">Future date · not counted yet</span>` : ""}</td>
-    <td class="num">${gbp(p.amount)}</td><td class="num">${p.reversal || replaced ? "" : button("Reverse","reverse-payment",JSON.stringify([invoice.id,p.id]),"quiet inline")}</td></tr>`).join("");
+    <td class="num">${gbp(p.amount)}${p.cis ? `<span class="cell-detail">CIS ${gbp(p.cis)} · Bank ${gbp(p.amount-p.cis)}</span>` : ""}</td><td class="num">${p.reversal || replaced ? "" : button("Reverse","reverse-payment",JSON.stringify([invoice.id,p.id]),"quiet inline")}</td></tr>`).join("");
   show(h(invoice.number),`<p><strong>${h(invoice.client.name)}</strong> ${invoiceBadge(invoice)}</p>
     <p class="muted small">${monthLabel(invoice.period)} · Due date ${dateLabel(invoice.due)}</p>
     ${invoice.order ? `<p class="small">Purchase order <strong>${h(invoice.order)}</strong></p>` : ""}
     ${invoice.subject ? `<p class="small">${h(invoice.subject)}</p>` : ""}
     ${invoice.replaces ? `<p class="small">Replacement for ${button(h(invoice.replacesNumber),"view-invoice",invoice.replaces,"quiet inline")} · ${h(invoice.revisionReason)}</p>` : ""}
     ${replacement ? `<p class="muted small">Replaced by ${button(h(replacement.number),"view-invoice",replacement.id,"quiet inline")}</p>` : ""}
-    ${invoice.issued && !replaced ? `<div class="invoice-balance"><p>Received <strong>${gbp(paid(state,invoice))}</strong> · Balance <strong>${gbp(balance)}</strong></p>
+    ${invoice.issued && !replaced ? `<div class="invoice-balance"><p>Recorded payments <strong>${gbp(paid(state,invoice))}</strong> · Balance <strong>${gbp(balance)}</strong></p>
     ${balance>0 ? button("Mark as paid","mark-paid",invoice.id,"primary") : ""}</div>` : ""}
     ${table([["Service"],["Qty","num"],["Amount","num"]],rows+`<tr><td><strong>Total</strong></td><td></td><td class="num"><strong>${gbp(invoice.total)}</strong></td></tr>`)}
     <div class="actions">${button("Download PDF","download-pdf",invoice.id,"primary")}
     ${typeof navigator.share==="function" ? button("Share PDF","share-pdf",invoice.id):""}
     ${!invoice.issued ? button("Mark as issued","issue",invoice.id)+button("Edit draft","edit-invoice",invoice.id)+button("Delete draft","delete-invoice",invoice.id,"danger") :
       (canReplace(state,invoice) ? button("Create replacement","replace-invoice",invoice.id) : "")+(!replaced && balance>0 ? button("Record payment","payment",invoice.id) : "")}</div>
+    ${invoice.issued ? `<div class="actions">${button("Set activity","invoice-activity",invoice.id)}
+      ${!replaced && creditBalance(state,invoice)<invoice.total ? button("Issue credit note","credit-note",invoice.id) : ""}
+      ${!replaced && refundable(state,invoice)>0 ? button("Record refund","record-refund",invoice.id) : ""}
+      ${button("Record delivery","record-sent",invoice.id)}
+      ${!replaced && balance>0 ? button("Prepare reminder","prepare-reminder",invoice.id) : ""}</div>` : ""}
+    ${credits.length ? `<details class="details"><summary>Credit notes</summary>${credits.map(credit=>`<p>${dateLabel(credit.date)} · ${gbp(credit.amount)} · ${h(credit.reason)} ${button("Download PDF","download-credit",credit.id,"quiet inline")}</p>`).join("")}</details>` : ""}
+    ${deliveries.length ? `<details class="details"><summary>Delivery history</summary>${deliveries.map(entry=>`<p>${dateLabel(entry.date)} · ${h(entry.note)}</p>`).join("")}</details>` : ""}
     ${transaction ? `<details class="details"><summary>Payment history</summary>${table([["Date"],["Amount","num"],["Actions","num"]],transaction)}</details>`:""}`);
 }
 const replacementLines = new WeakMap();
@@ -495,6 +609,7 @@ function paymentForm(invoice,full=false) {
   ${full ? "" : field("Amount received (£)","amount",(balance/100).toFixed(2),'required inputmode="decimal"')}
   ${field("Payment date","date",today(),`required max="${today()}"`,"date")}
   ${field("Payment reference (optional)","reference","","maxlength=\"100\"")}
+  ${full ? "" : field("CIS withheld (£, if applicable)","cis","","inputmode=\"decimal\"")}
   </div><div class="actions"><button class="primary">${full ? "Confirm payment" : "Save payment"}</button>${button("Back","view-invoice",invoice.id)}</div>${formError}</form>`);
 }
 function download(blob,name) {
@@ -526,6 +641,123 @@ async function fileFor(invoice) {
 }
 function findInvoice(key) { return state.invoices.find(invoice=>invoice.id===key); }
 const actions = {
+  "accounting-tab":key=>{accountingTab=key;render();},
+  "add-entry":entryForm,
+  "import-bank":bankForm,
+  "review-bank":reviewBank,
+  "bank-template":()=>download(new Blob(["Date,Description,Amount,ID\r\n"],{type:"text/csv"}),"MyInvoices-bank-template.csv"),
+  "confirm-bank":()=>{
+    const {text,account}=pendingBank;
+    let imported;
+    save(draft=>{
+      imported=bankPreview(draft,text,account);
+      for(const row of imported.rows) appendBook(draft,"bank",row);
+    },"Bank statement imported.");
+    accountingYear=taxYear(imported.rows[0]?.date ?? today());
+    close();
+    render();
+  },
+  "download-evidence":key=>{
+    const entry=books(state).entries.find(row=>row.id===key);
+    download(evidenceBlob(entry.attachment),entry.attachment.name);
+  },
+  "export-accountant":()=>download(new Blob([accountantCSV(accountingRows())],{type:"text/csv;charset=utf-8"}),`MyInvoices-${accountingYear}-cash-book.csv`),
+  "download-close":key=>{
+    const closed=books(state).closes.find(entry=>entry.id===key);
+    download(new Blob([closed.csv],{type:"text/csv;charset=utf-8"}),`MyInvoices-${closed.year}-closing-${closed.date}.csv`);
+  },
+  "save-close":()=>{
+    const rows=accountingRows();
+    if(!rows.length) throw Error("Record transactions before saving a closing version.");
+    save(draft=>appendBook(draft,"closes",{id:id(),date:today(),year:accountingYear,activity:accountingActivity,csv:accountantCSV(rows)}),"Closing version saved.");
+  },
+  "export-pack":async ()=>{
+    const year=accountingYear, entries=accountingRows(), snapshot=state;
+    const data=books(snapshot);
+    const bank=data.bank.filter(row=>inYear(row.date,year));
+    const reviews=new Map(data.matches.map(row=>[row.bank,row]));
+    const byId=new Map(ledger(snapshot).map(row=>[row.id,row]));
+    const files=[
+      ["cash-book.csv",accountantCSV(entries)],
+      ["bank-review.csv",csv([["Date","Account","Description","Amount GBP","Status","Explanation","Matched entries"],
+        ...bank.map(row=>[row.date,row.account,row.description,row.amount/100,reviewStatus(reviews.get(row.id),row,byId),
+          reviews.get(row.id)?.reason ?? "",(reviews.get(row.id)?.keys ?? []).map(key=>byId.get(key)?.description ?? key).join(" / ")])])],
+      ["README.txt",`UK tax year ${yearLabel(year)}. Cash-basis workpapers for accountant review.\nCash book activity: ${accountingActivity || "All"}. Bank review shows all activities.\nKeep the full JSON backup separately to restore the application.\n`]
+    ];
+    const related=new Set(entries.map(row=>row.invoice).filter(Boolean));
+    for(const invoice of snapshot.invoices) if(invoice.issued && (related.has(invoice.id) || (!accountingActivity && inYear(invoice.date,year)))) {
+      files.push([`invoices/${invoice.id.replace(/[^a-zA-Z0-9_-]/g,"_")}-${files.length}.pdf`,await fileFor(invoice)]);
+    }
+    for(const credit of data.credits) if(related.has(credit.invoice) || (!accountingActivity && inYear(credit.date,year))) {
+      files.push([`credits/credit-${files.length}.pdf`,await fileFor(creditDocument(credit))]);
+      const parent=snapshot.invoices.find(invoice=>invoice.id===credit.invoice);
+      if(parent && !related.has(parent.id) && !inYear(parent.date,year)) files.push([`invoices/original-${files.length}.pdf`,await fileFor(parent)]);
+    }
+    for(const row of entries) if(row.attachment) {
+      files.push([`evidence/${files.length}-${row.attachment.name.replace(/[^a-zA-Z0-9._-]/g,"_")}`,evidenceBlob(row.attachment)]);
+    }
+    for(const close of data.closes.filter(row=>row.year===year && row.activity===accountingActivity)) files.push([`closings/${files.length}.csv`,close.csv]);
+    download(await zip(files),`MyInvoices-${year}-accountant.zip`);
+  },
+  "allocate-receipt":key=>{
+    const row=ledger(state).find(entry=>entry.id===key && entry.kind==="advance");
+    const invoices=state.invoices.filter(invoice=>invoice.issued && !superseded(state,invoice) && outstanding(state,invoice)>0);
+    show("Allocate receipt",`<form data-form="allocate-receipt" data-key="${h(key)}"><p class="form-note">${gbp(row.amount)} available · ${dateLabel(row.date)}</p>
+      <label><span>Invoice</span><select name="invoice" required><option value="">Choose an invoice</option>${invoices.map(invoice=>
+        `<option value="${h(invoice.id)}">${h(invoice.number)} · ${gbp(outstanding(state,invoice))} due</option>`).join("")}</select></label>
+      ${field("Amount to allocate (£)","amount","","required inputmode='decimal'")}
+      ${formError}<div class="actions"><button class="primary">Allocate payment</button></div></form>`);
+  },
+  "book-correction":key=>{
+    show("Correct cash book entry",`<form data-form="book-correction" data-key="${h(key)}">${area("Reason","reason","","required maxlength=300")}
+      ${formError}<div class="actions"><button class="primary">Reverse entry</button></div></form>`);
+  },
+  "invoice-activity":key=>{
+    const invoice=findInvoice(key);
+    const entry=books(state).entries.filter(row=>row.kind==="activity" && row.invoice===key).at(-1);
+    show("Invoice activity",`<form data-form="invoice-activity" data-key="${h(key)}"><p>${h(invoice.number)}</p>
+      ${field("Activity","activity",entry?.category ?? "","maxlength=100")}
+      ${formError}<div class="actions"><button class="primary">Save activity</button></div></form>`);
+  },
+  "credit-note":key=>{
+    const invoice=findInvoice(key);
+    show("Issue credit note",`<form data-form="credit-note" data-key="${h(key)}"><p class="form-note">Credit against ${h(invoice.number)}. This records a GBP credit without VAT and preserves the original PDF.</p>
+      ${field("Credit amount (£)","amount","","required inputmode='decimal'")}${area("Reason","reason","","required maxlength=250")}
+      ${formError}<div class="actions"><button class="primary">Issue credit note</button></div></form>`);
+  },
+  "download-credit":async key=>{
+    const credit=books(state).credits.find(row=>row.id===key);
+    const file=await fileFor(creditDocument(credit));
+    download(file,file.name);
+  },
+  "record-refund":key=>{
+    const invoice=findInvoice(key);
+    show("Record refund",`<form data-form="refund" data-key="${h(key)}"><p class="form-note">Refund available ${gbp(refundable(state,invoice))}. Record a refund after the money leaves your account.</p>
+      ${field("Refund amount (£)","amount",(refundable(state,invoice)/100).toFixed(2),"required inputmode='decimal'")}
+      ${field("Refund date","date",today(),`required max="${today()}"`,"date")}
+      ${field("Bank reference (optional)","reference","","maxlength=140")}
+      ${formError}<div class="actions"><button class="primary">Save refund</button></div></form>`);
+  },
+  "record-sent":key=>{
+    show("Record invoice delivery",`<form data-form="delivery" data-key="${h(key)}">${field("Date sent","date",today(),`required max="${today()}"`,"date")}
+      ${field("Channel or note","note","","required maxlength=250")}
+      ${formError}<div class="actions"><button class="primary">Save delivery</button></div></form>`);
+  },
+  "prepare-reminder":key=>{
+    const invoice=findInvoice(key);
+    const message=`Hello ${invoice.client.name},\n\nThis is a reminder about invoice ${invoice.number}. The outstanding balance is ${gbp(outstanding(state,invoice))}, due ${dateLabel(invoice.due)}.\n\nThank you,\n${invoice.sender.name}`;
+    show("Payment reminder",`<label><span>Message</span><textarea rows="8" readonly>${h(message)}</textarea></label>
+      <div class="actions">${button("Copy message","copy-reminder")}${invoice.client.email ? `<a class="button" href="mailto:${encodeURIComponent(invoice.client.email)}?subject=${encodeURIComponent("Invoice "+invoice.number)}&amp;body=${encodeURIComponent(message)}">Open email draft</a>` : ""}</div>`);
+  },
+  "copy-reminder":async ()=>{
+    const message=modal.querySelector("textarea");
+    message.select();
+    if(navigator.clipboard) {
+      await navigator.clipboard.writeText(message.value);
+      toast("Reminder copied.");
+    }
+  },
+
   go:key=>{close();navigate(key);},
   "view-month":key=>{month=key;render();},
   close,
@@ -625,6 +857,8 @@ document.addEventListener("click", async event=>{
 });
 document.addEventListener("change", event=>{
   const el=event.target;
+  if(el.id==="accounting-year") {accountingYear=Number(el.value);render();}
+  if(el.id==="accounting-activity") {accountingActivity=el.value;render();}
   if(el.id==="year" || el.id==="month") {
     const isJobs=currentTab()==="trabalhos";
     if(currentTab()==="invoices") {
@@ -667,6 +901,79 @@ document.addEventListener("input",event=>{
   }
 });
 const forms = {
+  async "book-entry"(data,key,form) {
+    const file=form.elements.evidence.files[0];
+    let attachment;
+    if(file) {
+      if(!["image/jpeg","image/png","application/pdf"].includes(file.type) || file.size>500000) throw Error("Choose a JPG, PNG or PDF under 500 KB.");
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      let binary="";
+      for(const byte of bytes) binary+=String.fromCharCode(byte);
+      attachment={name:file.name.slice(0,200),type:file.type,data:btoa(binary)};
+    }
+    const amount=moneyInput(data.amount);
+    save(draft=>addEntry(draft,{...data,evidence:undefined,amount,bankAmount:data.kind==="transfer" && data.direction==="out" ? -amount : data.kind==="expense" ? -amount : amount,attachment}),"Transaction recorded.");
+    accountingYear=taxYear(data.date);
+    accountingTab="transactions";
+    if(accountingActivity && accountingActivity!==data.activity) accountingActivity="";
+    close();
+    render();
+  },
+  async "bank-import"(data,key,form) {
+    const file=form.elements.statement.files[0];
+    if(!file || file.size>500000) throw Error("Choose a CSV below 500 KB.");
+    const text=await file.text();
+    const preview=bankPreview(state,text,data.account);
+    pendingBank={text,account:data.account};
+    show("Statement preview",`<p class="form-note">${preview.rows.length} new lines · ${preview.duplicates} duplicates skipped</p>
+      ${preview.rows.length ? table([["Date"],["Description"],["Amount","num"]],preview.rows.slice(0,8).map(row=>`<tr><td>${dateLabel(row.date)}</td><td>${h(row.description)}</td><td class="num">${gbp(row.amount)}</td></tr>`).join("")) : ""}
+      <div class="actions">${preview.rows.length ? button("Import new lines","confirm-bank","","primary") : ""}${button("Back","import-bank")}</div>`);
+  },
+  "bank-review"(data,key,form) {
+    const bank=books(state).bank.find(row=>row.id===key);
+    save(draft=>bankReview(draft,bank,new FormData(form).getAll("entry"),data.reason),"Bank review saved.");
+    close();
+  },
+  "allocate-receipt"(data,key) {
+    const amount=moneyInput(data.amount);
+    save(draft=>{
+      const row=ledger(draft).find(entry=>entry.id===key && entry.kind==="advance");
+      const invoice=draft.invoices.find(entry=>entry.id===data.invoice && entry.issued);
+      if(!row || !invoice || amount>row.amount) throw Error("Select an invoice and an amount within the available receipt.");
+      addPayment(draft,invoice,amount,row.date,row.reference);
+      appendBook(draft,"entries",{id:id(),kind:"correction",target:key,date:today(),description:"Allocated to "+invoice.number});
+      if(amount<row.amount) addEntry(draft,{...row,amount:row.amount-amount,bankAmount:row.amount-amount,attachment:undefined});
+    },"Receipt allocated. Recheck any bank match for this deposit.");
+    close();
+  },
+  "book-correction"(data,key) {
+    if(!data.reason || !ledger(state).some(row=>row.id===key && !row.invoice && books(state).entries.some(entry=>entry.id===key))) throw Error("Choose an active manual entry and enter a reason.");
+    save(draft=>appendBook(draft,"entries",{id:id(),kind:"correction",target:key,date:today(),description:data.reason}),"Entry reversed. The original is retained in the backup.");
+    close();
+  },
+  "invoice-activity"(data,key) {
+    save(draft=>appendBook(draft,"entries",{id:id(),kind:"activity",invoice:key,category:data.activity}),"Activity saved.");
+    invoiceView(findInvoice(key));
+  },
+  "credit-note"(data,key) {
+    save(draft=>addCredit(draft,draft.invoices.find(invoice=>invoice.id===key),moneyInput(data.amount),data.reason),"Credit note issued.");
+    invoiceView(findInvoice(key));
+  },
+  refund(data,key) {
+    const amount=moneyInput(data.amount);
+    const invoice=findInvoice(key);
+    const activity=books(state).entries.filter(row=>row.kind==="activity" && row.invoice===key).at(-1)?.category ?? "";
+    if(amount>refundable(state,invoice) || data.date<books(state).credits.filter(credit=>credit.invoice===key).at(-1)?.date) throw Error("Enter a refund within the available amount and dated on or after the credit note.");
+    save(draft=>addEntry(draft,{id:id(),invoice:key,kind:"refund",category:"Customer refund",description:invoice.number,
+      date:data.date,amount,reference:data.reference,activity}),"Refund recorded.");
+    invoiceView(invoice);
+  },
+  delivery(data,key) {
+    if(!isDay(data.date) || data.date>today() || !data.note) throw Error("Enter the delivery date and channel.");
+    save(draft=>appendBook(draft,"deliveries",{id:id(),invoice:key,date:data.date,note:data.note}),"Delivery recorded.");
+    invoiceView(findInvoice(key));
+  },
+
   settings(data) {
     const next=Number(data.next), terms=Number(data.terms), rate=moneyInput(data.rate);
     if(!data.name || !data.address || !Number.isInteger(next) || !Number.isInteger(terms) || terms<0 || terms>365 || next<1 || next>99999999) throw Error("Check your invoicing details.");
@@ -715,6 +1022,8 @@ const forms = {
     if(key && (!previous || previous.issued)) throw Error("This invoice has already been issued.");
     const candidates=previous ? {...state,invoices:state.invoices.filter(i=>i.id!==key)} : state;
     const invoice=makeInvoice(candidates,{...data,jobs:new FormData(form).getAll("job")});
+    if(state.settings.tradingName) invoice.sender.name += " trading as "+state.settings.tradingName;
+    if(state.settings.legalAddress && state.settings.legalAddress!==state.settings.address) invoice.sender.address += "\nLegal notices: "+state.settings.legalAddress;
     const ref=nextReference(state);
     save(draft=>{
       if(data.number===ref.number) draft.settings.next=ref.sequence;
@@ -761,18 +1070,22 @@ const forms = {
     const full=form.hasAttribute("data-full-payment");
     save(draft=>{
       const invoice=draft.invoices.find(i=>i.id===key);
-      addPayment(draft,invoice,full ? outstanding(draft,invoice) : moneyInput(data.amount),data.date,data.reference);
+      const cis=!full && data.cis ? moneyInput(data.cis) : 0;
+      addPayment(draft,invoice,full ? outstanding(draft,invoice) : moneyInput(data.amount)+cis,data.date,data.reference,cis);
     },full ? "Invoice marked as paid." : "Payment recorded.");
     invoiceView(findInvoice(key));
   }
 };
-document.addEventListener("submit",event=>{
+document.addEventListener("submit",async event=>{
   const form=event.target;
   if(!form.dataset.form) return;
   event.preventDefault();
-  const data=Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,value.trim()]));
-  try { forms[form.dataset.form](data,form.dataset.key,form); }
+  const data=Object.fromEntries([...new FormData(form)].filter(([,value])=>typeof value==="string").map(([key,value])=>[key,value.trim()]));
+  const submit=event.submitter;
+  if(submit) submit.disabled=true;
+  try { await forms[form.dataset.form](data,form.dataset.key,form); }
   catch(e) { form.querySelector(".dialog-error").textContent=e.message; }
+  finally { if(submit?.isConnected) submit.disabled=false; }
 });
 fileInput.addEventListener("change",async()=>{
   const file=fileInput.files[0];
@@ -783,15 +1096,17 @@ fileInput.addEventListener("change",async()=>{
     if(error) throw Error("Download the unreadable records first. Restore your backup into an empty browser profile.");
     const backup=parseBackup(await file.text());
     preservePublished(state,backup);
+    validateBooks(backup);
+    preserveBooks(state,backup);
     pendingBackup=backup;
     const issued=backup.invoices.filter(invoice=>invoice.issued).length;
     show("Preview backup",`<p>${h(file.name)}</p>
-      <p class="muted form-note">${backup.clients.length} clients · ${backup.jobs.length} jobs · ${issued} issued invoices · ${backup.invoices.length-issued} drafts</p>
+      <p class="muted form-note">${backup.clients.length} clients · ${backup.jobs.length} jobs · ${issued} issued invoices · ${backup.invoices.length-issued} drafts · ${books(backup).entries.length} accounting entries</p>
       <p>This replaces the records in this browser. Download a copy of your current records before restoring if you want to keep them.</p>
       <div class="actions">${button("Download current backup","export-backup")}${button("Restore backup","restore-backup","","primary")}</div>`);
   } catch(e) { toast(e.message || "Could not import the backup."); }
 });
-dialog.addEventListener("close",()=>{pendingBackup=undefined;});
+dialog.addEventListener("close",()=>{pendingBackup=undefined;pendingBank=undefined;});
 window.addEventListener("hashchange",render);
 render();
 document.body.classList.add("app-ready");

@@ -1,4 +1,4 @@
-import {dateLabel,gbp} from "./model.mjs?v=2";
+import {dateLabel,gbp} from "./model.mjs?v=3";
 
 const ascii = input => String(input).replace(/[–—]/g,"-").replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/[^\x20-\x7e\xa0-\xff]/g,"?");
 const pdfString = input => ascii(input).replace(/[()\\\xa0-\xff]/g, char => char.charCodeAt(0)>127 ? "\\" + char.charCodeAt(0).toString(8) : "\\"+char);
@@ -81,7 +81,7 @@ export function invoicePdf(invoice, font) {
     content=[];
     pages.push(content);
     y=48;
-    text(395,55,invoice.issued?"INVOICE":"DRAFT INVOICE",19,true,"0.22 0.16 0.45");
+    text(395,55,invoice.creditNote?"CREDIT NOTE":invoice.issued?"INVOICE":"DRAFT INVOICE",19,true,"0.22 0.16 0.45");
     text(395,74,invoice.number,10,true);
     if (!first) { y=102; heading(); return; }
     const from=wrap([invoice.sender.name,invoice.sender.address,invoice.sender.contact].filter(Boolean).join("\n"),54);
@@ -89,7 +89,7 @@ export function invoicePdf(invoice, font) {
     text(40,y,"FROM",8,true);
     block(from,40,y+17);
     text(395,101,`Invoice date  ${dateLabel(invoice.date)}`);
-    text(395,116,`Due date  ${dateLabel(invoice.due)}`);
+    if (!invoice.creditNote) text(395,116,`Due date  ${dateLabel(invoice.due)}`);
     text(395,131,`Work period  ${englishMonth(invoice.period)}`);
     if (current && invoice.supplyFrom) {
       const supply=invoice.supplyTo===invoice.supplyFrom ? dateLabel(invoice.supplyFrom) : `${dateLabel(invoice.supplyFrom)} to ${dateLabel(invoice.supplyTo)}`;
@@ -102,7 +102,7 @@ export function invoicePdf(invoice, font) {
     const references = [
       invoice.order && "Purchase order: " + invoice.order,
       invoice.subject && "Subject: " + invoice.subject,
-      current && invoice.replacesNumber && "Replaces invoice: " + invoice.replacesNumber
+      current && invoice.replacesNumber && (invoice.creditNote ? "Credit against invoice: " : "Replaces invoice: ") + invoice.replacesNumber
     ].filter(Boolean).flatMap(value=>wrap(value,90));
     if (references.length) {
       references.forEach((line,index)=>text(40,y+index*13,line));

@@ -366,3 +366,98 @@ test('receipts CSV protects spreadsheet cells and preserves the payment date', a
   const csv=await readFile(await download.path(),'utf8');
   expect(csv).toContain('"INV-000016","\'=Example Client","2026-12-02","100.00"');
 });
+
+test('accounting splits the UK tax-year boundary and keeps the saved closing version', async ({page}) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
+  const state=previousRecords();
+  state.invoices[0].payments=[
+    {id:'april-5',amount:4000,date:'2026-04-05'},
+    {id:'april-6',amount:6000,date:'2026-04-06'}
+  ];
+  await openExisting(page,state,'accounting');
+  const totals=page.getByRole('region',{name:'Tax year totals'});
+  await expect(totals.locator('.metric').filter({hasText:'Income after refunds'})).toContainText('£60.00');
+  await page.getByLabel('Tax year',{exact:true}).selectOption('2025');
+  await expect(totals.locator('.metric').filter({hasText:'Income after refunds'})).toContainText('£40.00');
+  await page.getByRole('button',{name:'+ Transaction',exact:true}).click();
+  await page.getByLabel('Payment date').fill('2026-04-05');
+  await page.getByLabel('Amount (£)',{exact:true}).fill('12.50');
+  await page.getByLabel('Category',{exact:true}).fill('Materials');
+  await page.getByLabel('Description',{exact:true}).fill('Test supplies');
+  await page.locator('input[name=evidence]').setInputFiles({name:'proof.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 fixture')});
+  await page.getByRole('button',{name:'Save transaction'}).click();
+  await expect(totals.locator('.metric').filter({hasText:'Recorded cash result'})).toContainText('£27.50');
+  await page.getByRole('button',{name:'Year-end',exact:true}).click();
+  await page.getByRole('button',{name:'Save closing version'}).click();
+  await expect(page.getByText('Version 1',{exact:true})).toBeVisible();
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download accountant pack'}).click()]);
+  const buffer=await readFile(await download.path());
+  expect(buffer.readUInt32LE(0)).toBe(0x04034b50);
+  expect(buffer.toString()).toContain('cash-book.csv');
+  expect(buffer.toString()).toContain('proof.pdf');
+  expect(buffer.toString()).toContain('invoices/');
+});
+
+test('bank import skips duplicates and requires a balanced match', async ({page}) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
+  await openExisting(page,previousRecords(),'accounting');
+  await page.getByRole('button',{name:'Bank review',exact:true}).click();
+  const fixture={name:'bank.csv',mimeType:'text/csv',buffer:Buffer.from('Date,Description,Amount,ID\n2026-12-02,Invoice deposit,100.00,bank-1')};
+  async function preview() {
+    await page.getByRole('button',{name:'Import statement',exact:true}).click();
+    await page.getByLabel('Account label').fill('Business');
+    await page.locator('input[name=statement]').setInputFiles(fixture);
+    await page.getByRole('button',{name:'Preview statement'}).click();
+  }
+  await preview();
+  await expect(page.getByText('1 new lines · 0 duplicates skipped')).toBeVisible();
+  await page.getByRole('button',{name:'Import new lines'}).click();
+  await page.getByRole('button',{name:'Review',exact:true}).click();
+  await page.getByRole('checkbox').check();
+  await page.getByRole('textbox',{name:'Explanation'}).fill('Matches the invoice receipt.');
+  await page.getByRole('button',{name:'Save bank review'}).click();
+  await expect(page.getByText('Matched',{exact:true})).toBeVisible();
+  await preview();
+  await expect(page.getByText('0 new lines · 1 duplicates skipped')).toBeVisible();
+});
+
+test('a credit and refund preserve the original invoice and affect separate records', async ({page}) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
+  const state=previousRecords();
+  await openExisting(page,state,'invoices');
+  await page.locator('#invoice-results .record').click();
+  const before=await downloadedPdf(page);
+  await page.getByRole('button',{name:'Issue credit note'}).click();
+  await page.getByLabel('Credit amount (£)',{exact:true}).fill('180.00');
+  await page.getByRole('textbox',{name:'Reason'}).fill('Agreed price adjustment');
+  await page.getByRole('button',{name:'Issue credit note'}).click();
+  await page.getByRole('button',{name:'Record refund'}).click();
+  await expect(page.getByLabel('Refund amount (£)',{exact:true})).toHaveValue('40.00');
+  await page.getByRole('button',{name:'Save refund'}).click();
+  await expect(page.getByRole('dialog').locator('.pill')).toHaveText('Settled');
+  expect(await downloadedPdf(page)).toEqual(before);
+  const stored=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),storageKey);
+  expect(stored.invoices).toEqual(state.invoices);
+  expect(stored.books.entries[0]).toMatchObject({kind:'refund',amount:4000});
+  expect(stored.books.credits[0]).toMatchObject({amount:18000});
+});
+
+test('CIS settles the gross balance and matches the net bank amount', async ({page}) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
+  const state=previousRecords();
+  state.invoices[0].payments=[];
+  await openExisting(page,state,'invoices');
+  await page.locator('#invoice-results .record').click();
+  await page.getByRole('button',{name:'Record payment'}).click();
+  await page.getByLabel('Amount received (£)',{exact:true}).fill('192.00');
+  await page.getByLabel('CIS withheld (£, if applicable)',{exact:true}).fill('48.00');
+  await page.getByRole('button',{name:'Save payment'}).click();
+  await expect(page.getByRole('dialog').locator('.pill')).toHaveText('Paid');
+  await page.getByRole('button',{name:'Close',exact:true}).click();
+  await page.getByRole('link',{name:'Accounting',exact:true}).click();
+  const totals=page.getByRole('region',{name:'Tax year totals'});
+  await expect(totals.locator('.metric').filter({hasText:'Income after refunds'})).toContainText('£240.00');
+  await expect(totals.locator('.metric').filter({hasText:'CIS withheld'})).toContainText('£48.00');
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export CSV'}).click()]);
+  expect((await readFile(await download.path(),'utf8'))).toContain('"240","192","48"');
+});

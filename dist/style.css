@@ -129,3 +129,36 @@ main{margin-left:222px;min-height:100vh;padding:32px clamp(20px,3.4vw,55px) 45px
 .issued-section summary + .form-grid { margin-top: 12px; }
 .invoice-line-editor > .actions { margin-bottom: 8px; }
 .issued-linked-jobs { padding-inline-start: 18px; overflow-wrap: anywhere; }
+
+.accounting-scope {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px;
+  margin:0 0 16px; padding:18px 20px; border-radius:16px; background:#f1edff; border:1px solid #dfd6ff;
+}
+.accounting-scope .filters { margin:0; }
+.accounting-scope select { max-width: min(13rem,42vw); }
+.accounting-tabs { margin: 0 0 14px; }
+.accounting-table td:nth-child(2) { min-width: 11rem; overflow-wrap:anywhere; }
+.accounting-table td:last-child button { white-space:nowrap; }
+@media(max-width:710px) {
+  .sidebar nav { grid-template-columns: repeat(6,minmax(0,1fr)); }
+  .sidebar nav a { font-size:.68rem; }
+  .accounting-scope { padding:14px 12px; }
+  .accounting-tabs button { padding-inline:.65rem; }
+}
+#cash-entry:not(:has(select[name="kind"] option[value="transfer"]:checked)) .transfer-direction { display:none; }
+@media(max-width:710px) {
+  .accounting-table, .accounting-table tbody { display:block; }
+  .accounting-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .accounting-table tbody tr {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:5px 12px;
+    padding:12px; border-top:1px solid var(--line);
+  }
+  .accounting-table tbody td { min-width:0; border:0; padding:0; }
+  .accounting-table tbody td:nth-child(2) { grid-area:1/1; font-weight:650; }
+  .accounting-table tbody td:nth-child(1) { grid-area:2/1; color:var(--muted); font-size:.85rem; }
+  .accounting-table tbody td:nth-child(3) { grid-area:2/2; text-align:right; color:var(--muted); font-size:.85rem; }
+  .accounting-table tbody td:nth-child(4) { grid-area:1/2; }
+  .accounting-table tbody td:nth-child(5) { grid-column:1/-1; text-align:right; }
+  .bank-table tbody td:nth-child(3) { grid-area:1/2; color:var(--ink); font-size:inherit; }
+  .bank-table tbody td:nth-child(4) { grid-area:2/2; text-align:right; }
+}

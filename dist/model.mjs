@@ -44,8 +44,10 @@ export function paymentHistory(state, invoice) {
     .map(payment=>({...payment,reversal:reversals.get(payment.id)}));
 }
 export const paid = (state,invoice,date=today()) => paymentHistory(state,invoice)
-  .reduce((total,payment)=>total+(!payment.reversal && payment.date<=date ? payment.amount : 0),0);
-export const outstanding = (state,invoice,date=today()) => invoice.total-paid(state,invoice,date);
+  .reduce((total,payment)=>total+((!payment.reversal || payment.reversal.date>date) && payment.date<=date ? payment.amount : 0),0);
+const credited=(state,invoice,date=today())=>(state.books?.credits ?? [])
+  .reduce((sum,credit)=>sum+(credit.invoice===invoice.id && credit.date<=date ? credit.amount : 0),0);
+export const outstanding = (state,invoice,date=today()) => Math.max(0,invoice.total-credited(state,invoice,date)-paid(state,invoice,date));
 export const superseded = (state,invoice) => state.invoices.some(other=>other.issued && other.replaces===invoice.id);
 export const daysForMonth = (year,month) => `${year}-${String(month).padStart(2,"0")}`;
 export function daysOverdue(due, date = today()) {
@@ -64,7 +66,7 @@ export function receivables(state, invoices, date = today()) {
 export function status(state, invoice, date = today()) {
   if (!invoice.issued) return ["Draft","draft"];
   if (superseded(state,invoice)) return ["Replaced","invoiced"];
-  if (!outstanding(state,invoice,date)) return ["Paid","paid"];
+  if (!outstanding(state,invoice,date)) return [credited(state,invoice,date) ? "Settled" : "Paid","paid"];
   if (invoice.due < date) return ["Overdue","overdue"];
   if (paid(state,invoice,date)) return ["Part-paid","partial"];
   return ["Outstanding","open"];
@@ -82,7 +84,7 @@ export function makeInvoice(state, form) {
   if (!state.settings.name.trim() || !state.settings.address.trim()) throw Error("Enter your name and address in Settings before creating an invoice.");
   if (!client?.address.trim()) throw Error("Enter the client's address before creating an invoice.");
   if (!isDay(date) || !isDay(due) || due < date) throw Error("Enter an invoice date and a due date on or after it.");
-  if (!number.trim() || state.invoices.some(item => item.number.toLowerCase() === number.trim().toLowerCase())) throw Error("Enter a unique invoice number.");
+  if (!number.trim() || [...state.invoices,...(state.books?.credits ?? [])].some(item => item.number.toLowerCase() === number.trim().toLowerCase())) throw Error("Enter a unique invoice number.");
   if (!source.length || new Set(ids).size !== ids.length || source.some(job => !job || used.has(job.id) || job.client !== clientId || jobPeriod(job) !== period)) throw Error("Select available jobs for this client and service month.");
   const lines = [...source].sort((a,b)=>a.date.localeCompare(b.date)).map(job=>({
     site:job.site, qty:job.qty, rate:job.rate, amount:jobTotal(job),
@@ -109,14 +111,14 @@ function reviseLine(original, edit) {
 }
 
 export function canReplace(state, invoice) {
-  return Boolean(invoice?.issued) && !superseded(state,invoice) && !paymentHistory(state,invoice).some(p=>!p.reversal);
+  return Boolean(invoice?.issued) && !superseded(state,invoice) && !credited(state,invoice) && !paymentHistory(state,invoice).some(p=>!p.reversal);
 }
 export function makeReplacementDraft(state, original, previous, fields, edits) {
   if (!canReplace(state,original)) throw Error("Only an unpaid invoice can be replaced.");
   const {number,date,due,period,order,subject,sender,client,reason}=fields;
   if (!reason) throw Error("Enter the reason for the replacement.");
   if (!isDay(date) || !isDay(due) || due<date || !isMonth(period)) throw Error("Check the work period, invoice date and due date.");
-  if (!number || state.invoices.some(item=>item.id!==previous?.id && item.number.toLowerCase()===number.toLowerCase())) throw Error("Enter a unique invoice number.");
+  if (!number || [...state.invoices,...(state.books?.credits ?? [])].some(item=>item.id!==previous?.id && item.number.toLowerCase()===number.toLowerCase())) throw Error("Enter a unique invoice number.");
   if (!sender.name || !sender.address || !client.name || !client.address) throw Error("Enter both names and billing addresses.");
   if (!edits.length) throw Error("Keep at least one line on the replacement.");
   const lines=edits.map(({original:line,values})=>{
@@ -142,18 +144,18 @@ export function issueInvoice(state, invoice, {contact,supplyFrom,supplyTo}) {
   if (invoice.replaces && !canReplace(state,state.invoices.find(item=>item.id===invoice.replaces))) throw Error("The original invoice is no longer eligible for replacement.");
   Object.assign(invoice,{issued:true,issuedAt:Date.now(),documentVersion:2,supplyFrom,supplyTo:last,sender:{...invoice.sender,contact:contact.trim()}});
 }
-export function addPayment(state, invoice, amount, date, reference="") {
+export function addPayment(state, invoice, amount, date, reference="", cis=0) {
   const reserved=paymentHistory(state,invoice).reduce((sum,p)=>sum+(p.reversal ? 0 : p.amount),0);
   if (!isDay(date) || date>today()) throw Error("Enter a valid payment date no later than today.");
-  if (!invoice.issued || superseded(state,invoice) || !Number.isSafeInteger(amount) || amount<=0 || amount>invoice.total-reserved) {
+  if (!invoice.issued || superseded(state,invoice) || !Number.isSafeInteger(amount) || amount<=0 || amount>invoice.total-credited(state,invoice)-reserved || !Number.isSafeInteger(cis) || cis<0 || cis>=amount) {
     throw Error("Enter a positive amount no greater than the available balance.");
   }
-  (state.paymentEvents ??= []).push({id:id(),invoice:invoice.id,amount,date,reference});
+  (state.paymentEvents ??= []).push({id:id(),invoice:invoice.id,amount,date,reference,...(cis ? {cis} : {})});
 }
 export function reversePayment(state, invoice, paymentId, reason) {
   if (!invoice.issued || superseded(state,invoice)) throw Error("This invoice no longer accepts payment changes.");
   const payment=paymentHistory(state,invoice).find(entry=>entry.id===paymentId);
-  if (!payment || payment.reversal || !reason.trim()) throw Error("Select a recorded payment and enter a reason.");
+  if (!payment || payment.reversal || !reason.trim() || state.books?.entries.some(e=>e.kind==="refund" && e.invoice===invoice.id)) throw Error("Select a recorded payment and enter a reason.");
   (state.paymentEvents ??= []).push({id:id(),invoice:invoice.id,reverses:paymentId,date:today(),reason:reason.trim()});
 }
 export function report(state, period) {
@@ -163,11 +165,11 @@ export function report(state, period) {
   for (const inv of state.invoices) {
     if (!inv.issued || superseded(state,inv)) continue;
     if (inv.period.startsWith(period)) {
-      billed += inv.total;
+      billed += inv.total-credited(state,inv,date);
       open += outstanding(state,inv,date);
     }
     for (const payment of paymentHistory(state,inv)) {
-      if (!payment.reversal && payment.date<=date && payment.date.startsWith(period)) received+=payment.amount;
+      if ((!payment.reversal || payment.reversal.date>date) && payment.date<=date && payment.date.startsWith(period)) received+=payment.amount;
     }
   }
   return [worked,billed,received,open];
@@ -196,7 +198,7 @@ export function preservePublished(previous, next) {
 export function nextReference(state) {
   let sequence = state.settings.next;
   let number;
-  const taken = new Set(state.invoices.map(item=>item.number.toLowerCase()));
+  const taken = new Set([...state.invoices,...(state.books?.credits ?? [])].map(item=>item.number.toLowerCase()));
   do { number = state.settings.prefix + String(sequence++).padStart(6,"0"); } while (taken.has(number.toLowerCase()));
   return {number,sequence};
 }
@@ -272,7 +274,7 @@ function validLedger(invoices, events) {
       reversed.add(key);
       balances.set(entry.invoice,balances.get(entry.invoice)+payments.get(key));
     } else {
-      if (!cents(entry.amount) || entry.amount===0 || !string(entry.reference) || payments.has(key) || entry.amount>balances.get(entry.invoice)) return false;
+      if (!cents(entry.amount) || entry.amount===0 || !string(entry.reference) || (entry.cis!==undefined && (!cents(entry.cis) || entry.cis>=entry.amount)) || payments.has(key) || entry.amount>balances.get(entry.invoice)) return false;
       payments.set(key,entry.amount);
       balances.set(entry.invoice,balances.get(entry.invoice)-entry.amount);
     }
