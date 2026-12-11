@@ -12,11 +12,13 @@ permissions:
 
 concurrency:
   group: github-pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   regression:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: mcr.microsoft.com/playwright:v1.65.2-noble
     steps:
       - uses: actions/checkout@v6
         with:
@@ -26,7 +28,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps webkit
       - run: npm test
 
   deploy:
