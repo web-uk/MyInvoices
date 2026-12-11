@@ -23,4 +23,4 @@ Os registros ficam no armazenamento local do navegador e não sincronizam entre 
 
 O GitHub Actions testa o MyInvoices no WebKit antes de publicar no GitHub Pages. A publicação só ocorre se a suíte passar. Os testes usam registros fictícios e cobrem backups anteriores, emissão, substituição, pagamentos, layout em tela estreita e preservação dos bytes de um PDF histórico.
 
-Para executar a mesma suíte localmente, use Node.js 24 e Python 3. Rode `npm ci`, `npx playwright install webkit` e `npm test`.
+Para executar a mesma suíte localmente, use Node.js 24. Rode `npm ci`, `npx playwright install webkit` e `npm test`.
