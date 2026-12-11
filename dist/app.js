@@ -145,29 +145,38 @@ function overview() {
 }
 function jobsPage() {
   const jobs=sortedJobs().filter(job=>belongs(jobPeriod(job)));
+  const total=state.jobs.reduce((sum,job)=>sum+jobTotal(job),0);
   return heading("Jobs","Track services, rates and dates.",button("+ Job","new-job","","primary"))+
+    `<section class="metric jobs-total" aria-labelledby="jobs-total-title"><h2 id="jobs-total-title">All-time jobs total</h2><strong>${gbp(total)}</strong></section>`+
     filters()+`<section class="panel"><div class="panel-head"><h2>${jobs.length===1 ? "1 job" : jobs.length+" jobs"}</h2><div class="actions">${button("Create invoice","new-invoice")}</div></div>
     ${jobs.length ? workTable(jobs,true) : empty("No jobs in this period","Add a job or choose a different month.")}</section>`;
 }
-function invoiceList(invoices) {
-  if (!invoices.length) return empty("No invoices found","Check the selected period or choose jobs to create an invoice.");
+function invoiceList(invoices,emptyDescription="Check the selected period or choose jobs to create an invoice.") {
+  if (!invoices.length) return empty("No invoices found",emptyDescription);
   return `<div class="record-list">${invoices.map(inv=>`<button type="button" class="record" data-action="view-invoice" data-key="${h(inv.id)}">
     <span class="record-main"><strong>${h(inv.client.name)}</strong><span class="cell-detail">${h(inv.number)} · ${dateLabel(inv.date)}</span></span>
     <span class="record-end"><strong>${gbp(inv.total)}</strong>${invoiceBadge(inv)}</span></button>`).join("")}</div>`;
 }
 function invoiceResults() {
   const search=fold(invoiceFilters.search.trim());
+  const type=invoiceFilters.status;
   const invoices=state.invoices.filter(inv=>{
-    if (!belongs(inv.period) || !fold(inv.number+" "+inv.client.name).includes(search)) return false;
-    const type=invoiceFilters.status;
+    if (!fold(inv.number+" "+inv.client.name).includes(search)) return false;
+    if(type==="all") return inv.issued;
+    if(!belongs(inv.period)) return false;
     if(type==="open") return inv.issued && outstanding(inv)>0;
-    return type==="all" || status(inv)[1]===type;
-  }).sort((a,b)=>b.date.localeCompare(a.date));
-  return invoiceList(invoices);
+    return status(inv)[1]===type;
+  });
+  if(type==="all") {
+    const issuedTime=invoice=>invoice.issuedAt ?? Date.parse(invoice.date);
+    invoices.reverse().sort((a,b)=>issuedTime(b)-issuedTime(a));
+    return invoiceList(invoices,search ? "Try a different client or invoice number." : "Issued invoices will appear here.");
+  }
+  return invoiceList(invoices.sort((a,b)=>b.date.localeCompare(a.date)));
 }
 function invoicePage() {
   return heading("Invoices","Issue invoices, download PDFs and record payments.",button("+ Invoice","new-invoice","","primary"))+
-    filters()+`<section class="panel"><div class="list-controls">
+    (invoiceFilters.status==="all" ? "" : filters())+`<section class="panel"><div class="list-controls">
     ${searchField("Search invoices","invoice-search",invoiceFilters.search,"Client or invoice number")}
     <div class="filter-chips" role="group" aria-label="Invoice status">${statusFilters.map(([key,label])=>`<button type="button" data-action="invoice-filter" data-key="${key}" aria-pressed="${invoiceFilters.status===key}">${label}</button>`).join("")}</div>
     </div><div id="invoice-results">${invoiceResults()}</div></section>`;
@@ -550,7 +559,11 @@ const actions = {
     } else download(file,file.name);
   },
   issue:key=>{
-    save(draft=>{draft.invoices.find(i=>i.id===key).issued=true;},"Invoice marked as issued.");
+    save(draft=>{
+      const invoice=draft.invoices.find(i=>i.id===key);
+      invoice.issued=true;
+      invoice.issuedAt=Date.now();
+    },"Invoice marked as issued.");
     invoiceView(findInvoice(key));
   },
   "delete-invoice":key=>{

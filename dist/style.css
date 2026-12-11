@@ -89,6 +89,8 @@ main{margin-left:222px;min-height:100vh;padding:32px clamp(20px,3.4vw,55px) 45px
   dialog { overscroll-behavior: contain; }
 }
 
+.jobs-total { margin-bottom: 16px; }
+
 .issued-section {
   margin-top: 14px;
   padding: 12px;

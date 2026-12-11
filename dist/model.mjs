@@ -197,6 +197,7 @@ export function parseBackup(text) {
     distinct(jobs.map(j=>j.id)) &&
     list(invoices,i=>record(i) && ["id","number"].every(k=>string(i[k])) && isDay(i.date) && isDay(i.due) && i.due>=i.date &&
       isMonth(i.period) && (i.order===undefined || string(i.order)) && (i.subject===undefined || string(i.subject)) && customer(i.client) && profile(i.sender) && typeof i.issued==="boolean" &&
+      (i.issuedAt===undefined || (i.issued && Number.isSafeInteger(i.issuedAt) && i.issuedAt>0)) &&
       cents(i.total) && list(i.jobs,j=>string(j) && jobs.some(item=>item.id===j)) &&
       list(i.lines,l=>record(l) && string(l.site) && cents(l.rate) && quantity(l.qty) && cents(l.amount) && list(l.dates,isDay) && list(l.notes,string) &&
         (l.jobs===undefined || list(l.jobs,key=>i.jobs.includes(key)))) &&
