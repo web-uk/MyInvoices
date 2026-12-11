@@ -37,27 +37,36 @@ export function saveSite(state, value) {
   return {name,added:true};
 }
 export const jobTotal = job => Math.round(job.qty * job.rate);
-export const paid = invoice => invoice.payments.reduce((total, payment) => total + payment.amount, 0);
-export const outstanding = invoice => invoice.total - paid(invoice);
+export function paymentHistory(state, invoice) {
+  const events = (state.paymentEvents ?? []).filter(entry=>entry.invoice===invoice.id);
+  const reversals = new Map(events.filter(entry=>entry.reverses).map(entry=>[entry.reverses,entry]));
+  return [...invoice.payments,...events.filter(entry=>!entry.reverses)]
+    .map(payment=>({...payment,reversal:reversals.get(payment.id)}));
+}
+export const paid = (state,invoice,date=today()) => paymentHistory(state,invoice)
+  .reduce((total,payment)=>total+(!payment.reversal && payment.date<=date ? payment.amount : 0),0);
+export const outstanding = (state,invoice,date=today()) => invoice.total-paid(state,invoice,date);
+export const superseded = (state,invoice) => state.invoices.some(other=>other.issued && other.replaces===invoice.id);
 export const daysForMonth = (year,month) => `${year}-${String(month).padStart(2,"0")}`;
 export function daysOverdue(due, date = today()) {
   return Math.max(0, Math.round((Date.parse(date) - Date.parse(due)) / 86_400_000));
 }
-export function receivables(invoices, date = today()) {
+export function receivables(state, invoices, date = today()) {
   const groups = [0, 0, 0, 0, 0];
   for (const invoice of invoices) {
-    if (!invoice.issued) continue;
+    if (!invoice.issued || superseded(state,invoice)) continue;
     const days = daysOverdue(invoice.due, date);
     const index = days === 0 ? 0 : days <= 15 ? 1 : days <= 30 ? 2 : days <= 45 ? 3 : 4;
-    groups[index] += outstanding(invoice);
+    groups[index] += outstanding(state,invoice,date);
   }
   return groups;
 }
-export function status(invoice, date = today()) {
+export function status(state, invoice, date = today()) {
   if (!invoice.issued) return ["Draft","draft"];
-  if (!outstanding(invoice)) return ["Paid","paid"];
+  if (superseded(state,invoice)) return ["Replaced","invoiced"];
+  if (!outstanding(state,invoice,date)) return ["Paid","paid"];
   if (invoice.due < date) return ["Overdue","overdue"];
-  if (paid(invoice)) return ["Part-paid","partial"];
+  if (paid(state,invoice,date)) return ["Part-paid","partial"];
   return ["Outstanding","open"];
 }
 export function moneyInput(value) {
@@ -75,35 +84,16 @@ export function makeInvoice(state, form) {
   if (!isDay(date) || !isDay(due) || due < date) throw Error("Enter an invoice date and a due date on or after it.");
   if (!number.trim() || state.invoices.some(item => item.number.toLowerCase() === number.trim().toLowerCase())) throw Error("Enter a unique invoice number.");
   if (!source.length || new Set(ids).size !== ids.length || source.some(job => !job || used.has(job.id) || job.client !== clientId || jobPeriod(job) !== period)) throw Error("Select available jobs for this client and service month.");
-  const lines = invoiceLinesForJobs(source);
+  const lines = [...source].sort((a,b)=>a.date.localeCompare(b.date)).map(job=>({
+    site:job.site, qty:job.qty, rate:job.rate, amount:jobTotal(job),
+    dates:job.date ? [job.date] : [], notes:job.note ? [job.note] : [], jobs:[job.id]
+  }));
+  const total=lines.reduce((sum,line)=>sum+line.amount,0);
+  if (!Number.isSafeInteger(total)) throw Error("The invoice total is too large.");
   return {
     id:id(), number:number.trim(), date, due, period, order:order.trim(), subject:subject.trim(), client:{...client}, sender:{...state.settings},
-    jobs:[...ids], lines, total:lines.reduce((a,b)=>a+b.amount,0), issued:false, payments:[]
+    jobs:[...ids], lines, total, issued:false, payments:[]
   };
-}
-export function invoiceLinesForJobs(source) {
-  const groups = new Map();
-  for (const job of [...source].sort((a,b) => a.date.localeCompare(b.date))) {
-    const key = JSON.stringify([job.site.toLocaleLowerCase("en-GB"), job.rate]);
-    if (!groups.has(key)) groups.set(key,{site:job.site,rate:job.rate,qty:0,amount:0,dates:[],notes:[],jobs:[]});
-    const line = groups.get(key);
-    line.jobs.push(job.id);
-    line.qty = Math.round((line.qty + job.qty) * 100) / 100;
-    line.amount += jobTotal(job);
-    if (job.date && !line.dates.includes(job.date)) line.dates.push(job.date);
-    if (job.note) line.notes.push(job.date ? `${dateLabel(job.date)}: ${job.note}` : job.note);
-  }
-  return [...groups.values()];
-}
-
-export function issuedLineSources(state, invoice) {
-  if (invoice.lines.every(line=>Array.isArray(line.jobs))) return invoice.lines;
-  const jobs = invoice.jobs.map(key=>state.jobs.find(job=>job.id===key)).filter(Boolean);
-  const groups = invoiceLinesForJobs(jobs);
-  // Older editors kept the order of the original job groups even when editing their descriptions and rates.
-  return invoice.lines.map((line,index)=>({
-    ...line, jobs:groups.length===invoice.lines.length ? groups[index].jobs : []
-  }));
 }
 
 function reviseLine(original, edit) {
@@ -118,57 +108,91 @@ function reviseLine(original, edit) {
   return {site,qty,rate,amount:sameAmounts ? original.amount : jobTotal({qty,rate}),dates,notes,jobs:original?.jobs ?? []};
 }
 
-export function editIssuedInvoice(state, invoice, fields, edits, retainedLinks) {
-  if (!invoice?.issued) throw Error("Open an issued invoice to edit its PDF.");
-  const {number,date,due,period,order,subject,sender,client}=fields;
+export function canReplace(state, invoice) {
+  return Boolean(invoice?.issued) && !superseded(state,invoice) && !paymentHistory(state,invoice).some(p=>!p.reversal);
+}
+export function makeReplacementDraft(state, original, previous, fields, edits) {
+  if (!canReplace(state,original)) throw Error("Only an unpaid invoice can be replaced.");
+  const {number,date,due,period,order,subject,sender,client,reason}=fields;
+  if (!reason) throw Error("Enter the reason for the replacement.");
   if (!isDay(date) || !isDay(due) || due<date || !isMonth(period)) throw Error("Check the work period, invoice date and due date.");
-  if (!number || state.invoices.some(item=>item.id!==invoice.id && item.number.toLowerCase()===number.toLowerCase())) throw Error("Enter a unique invoice number.");
-  if (!sender.name || !sender.address || !client.name || !client.address) throw Error("Enter both names and billing addresses under Billing and payment details.");
-  if (!edits.length) throw Error("Keep at least one line on the invoice.");
-  const newJobs=[];
-  const otherJobs=new Set(state.invoices.filter(item=>item.id!==invoice.id).flatMap(item=>item.jobs));
-  const originalJobs=new Set(invoice.jobs);
-  const jobsById=new Map(state.jobs.map(job=>[job.id,job]));
-  const lines=edits.map(({original,values})=>{
-    const line=reviseLine(original,values);
-    if (!original) {
-      const singleDate = line.dates.length===1 && line.dates[0].startsWith(period) ? line.dates[0] : "";
-      const note=[singleDate ? "" : line.dates.map(dateLabel).join(", "), ...line.notes].filter(Boolean).join("\n");
-      const job={id:id(),client:invoice.client.id,period,date:singleDate,site:line.site,note,qty:line.qty,rate:line.rate};
-      newJobs.push(job);
-      line.jobs=[job.id];
-    }
-    return line;
+  if (!number || state.invoices.some(item=>item.id!==previous?.id && item.number.toLowerCase()===number.toLowerCase())) throw Error("Enter a unique invoice number.");
+  if (!sender.name || !sender.address || !client.name || !client.address) throw Error("Enter both names and billing addresses.");
+  if (!edits.length) throw Error("Keep at least one line on the replacement.");
+  const lines=edits.map(({original:line,values})=>{
+    const revised=reviseLine(line,values);
+    if (revised.amount!==jobTotal(revised)) throw Error("Split the historical grouped line into individual charges or correct its rate and quantity.");
+    return {...revised,jobs:[]};
   });
-  const linked=[...lines.flatMap(line=>line.jobs),...retainedLinks];
-  const added=new Set(newJobs.map(job=>job.id));
-  if (!distinct(linked) || linked.some(key=>{
-    if (added.has(key)) return false;
-    const job=jobsById.get(key);
-    return !job || otherJobs.has(key) || (!originalJobs.has(key) && (job.client!==invoice.client.id || jobPeriod(job)!==period));
-  })) throw Error("A linked job is unavailable. Choose unbilled jobs for this client and work period.");
   const total=lines.reduce((sum,line)=>sum+line.amount,0);
   if (!Number.isSafeInteger(total)) throw Error("The invoice total is too large.");
-  if (total<paid(invoice)) throw Error("The revised total cannot be lower than the payments already recorded.");
-  state.jobs.push(...newJobs);
-  return {...invoice,number,date,due,period,order,subject,client:{...invoice.client,...client},
-    sender:{...invoice.sender,...sender},jobs:linked,lines,total};
+  return {id:previous?.id ?? id(),number,date,due,period,order,subject,client:{...original.client,...client},
+    sender:{...original.sender,...sender},jobs:[],lines,total,issued:false,payments:[],replaces:original.id,
+    replacesNumber:original.number,revisionReason:reason};
 }
-export function addPayment(invoice, amount, date) {
-  if (!invoice.issued || !Number.isSafeInteger(amount) || amount <= 0 || amount > outstanding(invoice) || !isDay(date)) throw Error("Enter a payment date and a positive amount no greater than the outstanding balance.");
-  invoice.payments.push({id:id(),amount,date});
+export function issueInvoice(state, invoice, {contact,supplyFrom,supplyTo}) {
+  if (invoice.issued) throw Error("This invoice has already been issued.");
+  if (!contact.trim()) throw Error("Enter the sender's email or phone number.");
+  const last=supplyTo || supplyFrom;
+  if (!isDay(supplyFrom) || !isDay(last) || last<supplyFrom || !supplyFrom.startsWith(invoice.period) || !last.startsWith(invoice.period) ||
+      invoice.lines.some(line=>line.dates.some(date=>date<supplyFrom || date>last))) {
+    throw Error("Enter a supply date or range within the work month that covers all dated lines.");
+  }
+  if (invoice.lines.some(line=>line.amount!==jobTotal(line))) throw Error("Edit and re-save the draft to check the amounts before issuing.");
+  if (invoice.replaces && !canReplace(state,state.invoices.find(item=>item.id===invoice.replaces))) throw Error("The original invoice is no longer eligible for replacement.");
+  Object.assign(invoice,{issued:true,issuedAt:Date.now(),documentVersion:2,supplyFrom,supplyTo:last,sender:{...invoice.sender,contact:contact.trim()}});
+}
+export function addPayment(state, invoice, amount, date, reference="") {
+  const reserved=paymentHistory(state,invoice).reduce((sum,p)=>sum+(p.reversal ? 0 : p.amount),0);
+  if (!isDay(date) || date>today()) throw Error("Enter a valid payment date no later than today.");
+  if (!invoice.issued || superseded(state,invoice) || !Number.isSafeInteger(amount) || amount<=0 || amount>invoice.total-reserved) {
+    throw Error("Enter a positive amount no greater than the available balance.");
+  }
+  (state.paymentEvents ??= []).push({id:id(),invoice:invoice.id,amount,date,reference});
+}
+export function reversePayment(state, invoice, paymentId, reason) {
+  if (!invoice.issued || superseded(state,invoice)) throw Error("This invoice no longer accepts payment changes.");
+  const payment=paymentHistory(state,invoice).find(entry=>entry.id===paymentId);
+  if (!payment || payment.reversal || !reason.trim()) throw Error("Select a recorded payment and enter a reason.");
+  (state.paymentEvents ??= []).push({id:id(),invoice:invoice.id,reverses:paymentId,date:today(),reason:reason.trim()});
 }
 export function report(state, period) {
   let worked=0, billed=0, received=0, open=0;
+  const date=today();
   for (const job of state.jobs) if (jobPeriod(job).startsWith(period)) worked += jobTotal(job);
   for (const inv of state.invoices) {
-    if (!inv.issued || !inv.period.startsWith(period)) continue;
-    billed += inv.total;
-    received += paid(inv);
-    open += outstanding(inv);
+    if (!inv.issued || superseded(state,inv)) continue;
+    if (inv.period.startsWith(period)) {
+      billed += inv.total;
+      open += outstanding(state,inv,date);
+    }
+    for (const payment of paymentHistory(state,inv)) {
+      if (!payment.reversal && payment.date<=date && payment.date.startsWith(period)) received+=payment.amount;
+    }
   }
   return [worked,billed,received,open];
 }
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (record(value)) return Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])]));
+  return value;
+}
+export function preservePublished(previous, next) {
+  const assertPreserved=(existing,updated)=>{
+    const byId=new Map(updated.map(entry=>[entry.id,entry]));
+    for (const entry of existing) {
+      if (JSON.stringify(canonical(entry))!==JSON.stringify(canonical(byId.get(entry.id)))) {
+        throw Error("This change would overwrite issued invoices or their payment history. Import the backup into an empty browser profile instead.");
+      }
+    }
+  };
+  assertPreserved(previous.invoices.filter(invoice=>invoice.issued),next.invoices);
+  const linked=new Set(previous.invoices.filter(invoice=>invoice.issued).flatMap(invoice=>invoice.jobs));
+  assertPreserved(previous.jobs.filter(job=>linked.has(job.id)),next.jobs);
+  assertPreserved(previous.paymentEvents ?? [],next.paymentEvents ?? []);
+}
+
 export function nextReference(state) {
   let sequence = state.settings.next;
   let number;
@@ -189,7 +213,7 @@ const quantity = n => Number.isFinite(n) && n > 0 && n <= 1000000;
 const distinct = list => new Set(list).size === list.length;
 export function parseBackup(text) {
   const value = JSON.parse(text);
-  const {settings, clients, jobs, invoices, savedSites} = value || {};
+  const {settings, clients, jobs, invoices, savedSites, paymentEvents} = value || {};
   const list = (items, validator) => Array.isArray(items) && items.every(validator);
   const valid = value?.version===1 && (savedSites===undefined || list(savedSites,validSiteName)) && profile(settings) && list(clients,customer) &&
     distinct(clients.map(c=>c.id)) &&
@@ -198,13 +222,61 @@ export function parseBackup(text) {
     list(invoices,i=>record(i) && ["id","number"].every(k=>string(i[k])) && isDay(i.date) && isDay(i.due) && i.due>=i.date &&
       isMonth(i.period) && (i.order===undefined || string(i.order)) && (i.subject===undefined || string(i.subject)) && customer(i.client) && profile(i.sender) && typeof i.issued==="boolean" &&
       (i.issuedAt===undefined || (i.issued && Number.isSafeInteger(i.issuedAt) && i.issuedAt>0)) &&
+      (i.documentVersion===undefined || (i.documentVersion===2 && i.issued && isDay(i.supplyFrom) && isDay(i.supplyTo) && i.supplyTo>=i.supplyFrom)) &&
+      (i.replaces===undefined || (string(i.replaces) && i.replaces!==i.id && string(i.replacesNumber) && string(i.revisionReason))) &&
       cents(i.total) && list(i.jobs,j=>string(j) && jobs.some(item=>item.id===j)) &&
       list(i.lines,l=>record(l) && string(l.site) && cents(l.rate) && quantity(l.qty) && cents(l.amount) && list(l.dates,isDay) && list(l.notes,string) &&
         (l.jobs===undefined || list(l.jobs,key=>i.jobs.includes(key)))) &&
       distinct(i.lines.flatMap(line=>line.jobs ?? [])) &&
       list(i.payments,p=>record(p) && string(p.id) && cents(p.amount) && p.amount>0 && isDay(p.date)) &&
-      (i.issued || !i.payments.length) && i.lines.length>0 && i.total===i.lines.reduce((sum,l)=>sum+l.amount,0) && paid(i)<=i.total) &&
+      (i.issued || !i.payments.length) && i.lines.length>0 && i.total===i.lines.reduce((sum,l)=>sum+l.amount,0) && i.payments.reduce((amount,payment)=>amount+payment.amount,0)<=i.total) &&
     distinct(invoices.map(i=>i.id)) && distinct(invoices.map(i=>i.number.toLowerCase())) && distinct(invoices.flatMap(i=>i.jobs));
-  if (!valid) throw Error("This file is not a valid MyInvoices backup.");
+  if (!valid || !validLedger(invoices,paymentEvents ?? [])) throw Error("This file is not a valid MyInvoices backup.");
   return {...value,savedSites:savedSites ?? []};
+}
+
+function validLedger(invoices, events) {
+  if (!Array.isArray(events)) return false;
+  const byId=new Map(invoices.map(invoice=>[invoice.id,invoice]));
+  const replaced=new Set();
+  for (const invoice of invoices) {
+    if (!invoice.replaces) continue;
+    const original=byId.get(invoice.replaces);
+    if (!original?.issued || original.number!==invoice.replacesNumber || (invoice.issued && replaced.has(original.id))) return false;
+    if (invoice.issued) replaced.add(original.id);
+    const seen=new Set([invoice.id]);
+    let source=original;
+    while (source) {
+      if (seen.has(source.id)) return false;
+      seen.add(source.id);
+      source=byId.get(source.replaces);
+    }
+  }
+  const ids=new Set();
+  const payments=new Map();
+  const reversed=new Set();
+  const balances=new Map(invoices.map(invoice=>[invoice.id,invoice.total]));
+  for (const invoice of invoices) {
+    for (const payment of invoice.payments) {
+      const key=JSON.stringify([invoice.id,payment.id]);
+      if (payments.has(key)) return false;
+      payments.set(key,payment.amount);
+      balances.set(invoice.id,balances.get(invoice.id)-payment.amount);
+    }
+  }
+  for (const entry of events) {
+    if (!record(entry) || !string(entry.id) || ids.has(entry.id) || !byId.get(entry.invoice)?.issued || !isDay(entry.date)) return false;
+    const key=JSON.stringify([entry.invoice,entry.reverses ?? entry.id]);
+    if (entry.reverses!==undefined) {
+      if (!string(entry.reverses) || !string(entry.reason) || !entry.reason.trim() || !payments.has(key) || reversed.has(key)) return false;
+      reversed.add(key);
+      balances.set(entry.invoice,balances.get(entry.invoice)+payments.get(key));
+    } else {
+      if (!cents(entry.amount) || entry.amount===0 || !string(entry.reference) || payments.has(key) || entry.amount>balances.get(entry.invoice)) return false;
+      payments.set(key,entry.amount);
+      balances.set(entry.invoice,balances.get(entry.invoice)-entry.amount);
+    }
+    ids.add(entry.id);
+  }
+  return [...replaced].every(id=>balances.get(id)===byId.get(id).total);
 }

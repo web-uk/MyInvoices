@@ -1,4 +1,4 @@
-import {dateLabel,gbp} from "./model.mjs";
+import {dateLabel,gbp} from "./model.mjs?v=2";
 
 const ascii = input => String(input).replace(/[–—]/g,"-").replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/[^\x20-\x7e\xa0-\xff]/g,"?");
 const pdfString = input => ascii(input).replace(/[()\\\xa0-\xff]/g, char => char.charCodeAt(0)>127 ? "\\" + char.charCodeAt(0).toString(8) : "\\"+char);
@@ -15,12 +15,59 @@ const wrap = (input, limit) => String(input).split("\n").flatMap(paragraph => {
 const quantity = value => new Intl.NumberFormat("en-GB",{minimumFractionDigits:2,maximumFractionDigits:2}).format(value);
 const englishMonth = period => new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"long",timeZone:"UTC"}).format(new Date(period + "-01T00:00:00Z"));
 
-export function invoicePdf(invoice) {
+const needsUnicode = /[^\x20-\x7e\xa0-\xff–—‘’“”]/u;
+const hex = value => value.toString(16).padStart(4,"0");
+export function usesUnicode(invoice) {
+  if (invoice.issued && invoice.documentVersion!==2) return false;
+  const strings=[invoice.number,invoice.order,invoice.subject,invoice.replacesNumber,
+    ...Object.values(invoice.sender),...Object.values(invoice.client),
+    ...invoice.lines.flatMap(line=>[line.site,...line.notes])];
+  return strings.some(value=>typeof value==="string" && needsUnicode.test(value.replaceAll("\n","")));
+}
+function unicodeFonts(font,glyphs,firstId) {
+  const file=Array.from(font.bytes,byte=>byte.toString(16).padStart(2,"0")).join("")+">";
+  const entries=[...glyphs.entries()];
+  const widths=entries.map(([glyph,{width}])=>`${glyph} [${width}]`).join(" ");
+  const cmap=[
+    "/CIDInit /ProcSet findresource begin", "12 dict begin", "begincmap",
+    "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def",
+    "/CMapName /InvoiceUnicode def", "/CMapType 2 def",
+    "1 begincodespacerange", "<0000> <FFFF>", "endcodespacerange"
+  ];
+  for(let i=0;i<entries.length;i+=100) {
+    const group=entries.slice(i,i+100);
+    cmap.push(`${group.length} beginbfchar`,...group.map(([glyph,{code}])=>`<${hex(glyph)}> <${hex(code)}>`),"endbfchar");
+  }
+  cmap.push("endcmap","CMapName currentdict /CMap defineresource pop","end","end");
+  const mapping=cmap.join("\n")+"\n";
+  return [
+    `<< /Type /Font /Subtype /Type0 /BaseFont /DejaVuSans /Encoding /Identity-H /DescendantFonts [${firstId+1} 0 R] /ToUnicode ${firstId+4} 0 R >>`,
+    `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /DejaVuSans /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${firstId+2} 0 R /CIDToGIDMap /Identity /W [${widths}] >>`,
+    `<< /Type /FontDescriptor /FontName /DejaVuSans /Flags 32 /FontBBox [-1021 -463 1793 1232] /ItalicAngle 0 /Ascent 928 /Descent -236 /CapHeight 730 /StemV 80 /FontFile2 ${firstId+3} 0 R >>`,
+    `<< /Length ${file.length+1} /Length1 ${font.bytes.length} /Filter /ASCIIHexDecode >>\nstream\n${file}\nendstream`,
+    `<< /Length ${mapping.length} >>\nstream\n${mapping}endstream`
+  ];
+}
+
+export function invoicePdf(invoice, font) {
   let content, y;
   const pages = [];
+  const current = !invoice.issued || invoice.documentVersion===2;
+  const glyphs = new Map();
+  function encode(value) {
+    if (!current || !font || !needsUnicode.test(String(value))) return null;
+    return Array.from(String(value).normalize("NFC"),character=>{
+      const code=character.codePointAt(0);
+      const [glyph,width]=font.metrics.get(code) ?? font.metrics.get(63);
+      glyphs.set(glyph,{width,code:font.metrics.has(code) ? code : 63});
+      return hex(glyph);
+    }).join("");
+  }
   const add = command => content.push(command);
   const text = (x, top, value, size=9, bold=false, shade="0.12 0.14 0.24") => {
-    add(`BT /${bold?"F2":"F1"} ${size} Tf ${shade} rg ${x} ${842-top} Td (${pdfString(value)}) Tj ET`);
+    const encoded=encode(value);
+    if (encoded!==null) add(`BT /F3 ${size} Tf ${shade} rg ${x} ${842-top} Td <${encoded}> Tj ET`);
+    else add(`BT /${bold?"F2":"F1"} ${size} Tf ${shade} rg ${x} ${842-top} Td (${pdfString(value)}) Tj ET`);
   };
   const rule = (top) => add(`0.87 0.88 0.93 RG 0.6 w 40 ${842-top} m 555 ${842-top} l S`);
   const rect = (x, top, width, height, color) => add(`${color} rg ${x} ${842-top-height} ${width} ${height} re f`);
@@ -44,13 +91,18 @@ export function invoicePdf(invoice) {
     text(395,101,`Invoice date  ${dateLabel(invoice.date)}`);
     text(395,116,`Due date  ${dateLabel(invoice.due)}`);
     text(395,131,`Work period  ${englishMonth(invoice.period)}`);
-    y=Math.max(150,65+from.length*13+13);
+    if (current && invoice.supplyFrom) {
+      const supply=invoice.supplyTo===invoice.supplyFrom ? dateLabel(invoice.supplyFrom) : `${dateLabel(invoice.supplyFrom)} to ${dateLabel(invoice.supplyTo)}`;
+      text(395,146,`Supply  ${supply}`,8);
+    }
+    y=Math.max(current ? 165 : 150,65+from.length*13+13);
     text(40,y,"BILL TO",8,true);
     block(to,40,y+17);
     y += 19 + to.length*13;
     const references = [
       invoice.order && "Purchase order: " + invoice.order,
-      invoice.subject && "Subject: " + invoice.subject
+      invoice.subject && "Subject: " + invoice.subject,
+      current && invoice.replacesNumber && "Replaces invoice: " + invoice.replacesNumber
     ].filter(Boolean).flatMap(value=>wrap(value,90));
     if (references.length) {
       references.forEach((line,index)=>text(40,y+index*13,line));
@@ -98,6 +150,7 @@ export function invoicePdf(invoice) {
   }
   pages.forEach((page,index)=>page.push(`BT /F1 8 Tf 0.37 0.39 0.49 rg 40 38 Td (${pdfString(invoice.number)}  |  ${index+1} / ${pages.length}) Tj ET`));
   const pageIds = pages.map((_,i)=>5+i*2);
+  const unicodeId=5+pages.length*2;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     `<< /Type /Pages /Count ${pages.length} /Kids [${pageIds.map(i=>`${i} 0 R`).join(" ")}] >>`,
@@ -106,9 +159,10 @@ export function invoicePdf(invoice) {
   ];
   for (const [i,page] of pages.entries()) {
     const stream=page.join("\n")+"\n";
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageIds[i]+1} 0 R >>`);
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R${glyphs.size ? ` /F3 ${unicodeId} 0 R` : ""} >> >> /Contents ${pageIds[i]+1} 0 R >>`);
     objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}endstream`);
   }
+  if (glyphs.size) objects.push(...unicodeFonts(font,glyphs,unicodeId));
   let file="%PDF-1.4\n";
   const offsets=[0];
   objects.forEach((object,i)=>{offsets.push(file.length);file+=`${i+1} 0 obj\n${object}\nendobj\n`;});

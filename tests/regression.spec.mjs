@@ -1,13 +1,15 @@
 import {expect,test} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
-import {blank,editIssuedInvoice,issuedLineSources,makeInvoice,parseBackup} from '../dist/model.mjs';
+import {createHash} from 'node:crypto';
+import {invoicePdf} from '../dist/pdf.mjs';
+import {blank,makeInvoice,parseBackup,preservePublished,addPayment,report} from '../dist/model.mjs';
 
 const storageKey = 'minhas-invoices.v1';
 const period = '2026-11';
 
 function previousRecords() {
   const state = blank();
-  Object.assign(state.settings, {name: 'Example Services', address: 'London', next: 17});
+  Object.assign(state.settings, {name: 'Example Services', address: 'London', contact:'office@example.test', next: 17});
   state.clients.push({id: 'client', name: 'Example Client', address: 'London', email: ''});
   state.jobs.push({id: 'job', client: 'client', date: '2026-11-06',
     site: 'Large Commercial Building Entrance', note: '06/11–07/11', qty: 2, rate: 12000});
@@ -28,43 +30,52 @@ async function openExisting(page, state, tab) {
   await page.reload();
 }
 
-test('old records open without rewriting storage and issued corrections reach the downloaded PDF', async ({page}) => {
-  const original = previousRecords();
-  await openExisting(page, original, 'invoices');
-  await page.getByRole('button', {name: /INV-000016/}).click();
-  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), storageKey)).toEqual(original);
+async function issueDraft(page, date) {
+  await page.getByRole('button', {name: 'Mark as issued'}).click();
+  if(date) await page.getByLabel('Supply date or start date').fill(date);
+  await page.getByRole('button', {name:'Confirm issue'}).click();
+}
+async function downloadedPdf(page) {
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download PDF',exact:true}).click()]);
+  return readFile(await download.path());
+}
 
-  await page.getByRole('button', {name: 'Edit PDF'}).click();
-  await page.getByLabel('Subject (optional)').fill('Updated services');
-  await page.getByRole('textbox', {name: /^Description/}).fill('Building entrance');
-  await page.getByLabel('Service dates (optional)').fill('06/11/2026, 07/11/2026');
-  await page.getByLabel('Service notes (optional)').fill('Extra service dates recorded');
+test('the published legacy PDF retains its original bytes', () => {
+  const fixture={issued:true,number:'LEG-000007',date:'2025-11-30',due:'2025-12-10',period:'2025-11',
+    sender:{name:'Café Services',address:'Original address',contact:'',payment:'',utr:''},
+    client:{name:'Original Client',address:'Original client address'},
+    lines:[{site:'Ground floor',qty:1,rate:3333,amount:3332,dates:[],notes:[]}],total:3332};
+  expect(createHash('sha256').update(invoicePdf(fixture)).digest('hex')).toBe('f65cb7ebf71703aa32eec7272cf5a83f97b2fe06c0180c1d07e3e82671364e48');
+});
+
+test('a replacement is issued independently and the original record and PDF stay intact', async ({page}) => {
+  const original=previousRecords();
+  original.invoices[0].payments=[];
+  await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
+  await openExisting(page,original,'invoices');
+  const originalRow=page.locator('#invoice-results').getByRole('button',{name:/INV-000016/});
+  await originalRow.click();
+  expect(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),storageKey)).toEqual(original);
+  const legacyBytes=await downloadedPdf(page);
+  await expect(page.getByRole('button',{name:'Edit PDF'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Create replacement'}).click();
+  await page.getByRole('textbox',{name:/Reason for replacement/}).fill('Updated scope');
+  await page.getByRole('textbox',{name:/^Description/}).fill('Corrected service');
   await page.getByLabel('Quantity').fill('3');
-  await page.getByRole('button', {name: 'Save changes'}).click();
-  await expect(page.getByRole('heading', {name: 'INV-000016'})).toBeVisible();
-  await expect(page.getByText('£260.00', {exact: true})).toBeVisible();
-
-  const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    page.getByRole('button', {name: 'Download PDF'}).click(),
-  ]);
-  expect(download.suggestedFilename()).toBe('INV-000016.pdf');
-  const pdf = await readFile(await download.path(), 'utf8');
-  expect(pdf).toMatch(/^%PDF-1.4/);
-  expect(pdf).toContain('Building entrance');
-  expect(pdf).toContain('Subject: Updated services');
-  expect(pdf).toContain('06/11/2026, 07/11/2026');
-  expect(pdf).toContain('360.00');
-
-  await page.reload();
-  const stored = parseBackup(await page.evaluate(key => localStorage.getItem(key), storageKey));
-  expect(stored.jobs).toEqual(original.jobs);
-  expect(stored.clients).toEqual(original.clients);
-  expect(stored.settings).toEqual(original.settings);
-  const [before] = original.invoices;
-  const [after] = stored.invoices;
-  expect(after).toMatchObject({id: before.id, number: before.number, issued: true,
-    jobs: before.jobs, payments: before.payments, total: 36000});
+  await page.getByRole('button',{name:'Save replacement draft'}).click();
+  await expect(page.getByRole('heading',{name:'INV-000017'})).toBeVisible();
+  await issueDraft(page);
+  await expect(page.getByRole('dialog').locator('.pill')).toHaveText('Outstanding');
+  expect((await downloadedPdf(page)).toString()).toContain('Replaces invoice: INV-000016');
+  await page.getByRole('button',{name:'Close',exact:true}).click();
+  await expect(originalRow).toContainText('Replaced');
+  await originalRow.click();
+  expect(await downloadedPdf(page)).toEqual(legacyBytes);
+  const final=parseBackup(await page.evaluate(key=>localStorage.getItem(key),storageKey));
+  expect(final.invoices[0]).toEqual(original.invoices[0]);
+  expect(final.jobs).toEqual(original.jobs);
+  expect(final.invoices[1]).toMatchObject({replaces:original.invoices[0].id,documentVersion:2,total:36000});
+  expect(report(final,period)).toEqual([24000,36000,0,36000]);
 });
 
 test('mobile job actions fit narrow screens and a job can reuse a site without a service date', async ({page}) => {
@@ -99,29 +110,13 @@ test('mobile job actions fit narrow screens and a job can reuse a site without a
   await page.getByRole('button', {name: 'Create invoice'}).click();
   await page.getByRole('button', {name: 'Create draft'}).click();
   await expect(page.getByRole('heading', {name: 'INV-000017'})).toBeVisible();
-  await page.getByRole('button', {name: 'Mark as issued'}).click();
+  await issueDraft(page,'2026-11-12');
   await page.getByRole('button', {name: 'Record payment'}).click();
   await page.getByRole('button', {name: 'Save payment'}).click();
   const final = parseBackup(await page.evaluate(key => localStorage.getItem(key), storageKey));
   expect(final.invoices[0]).toEqual(stored.invoices[0]);
-  expect(final.invoices[1]).toMatchObject({issued: true, jobs: [stored.jobs[1].id], payments: [{amount: 12000}]});
-});
-
-test('original rounding and payments are protected when editing issued invoices', () => {
-  const state = previousRecords();
-  const [invoice] = state.invoices;
-  invoice.lines[0].amount = 23999;
-  invoice.total = 23999;
-  const fields = {...invoice, subject: 'Correction'};
-  const edit = {site: 'New description', qty: '2', rate: '120.00', dates: '06/11/2026', notes: ''};
-  const [original] = issuedLineSources(state, invoice);
-  const revise = values => editIssuedInvoice(state, invoice, fields, [{original, values}], []);
-  const revised = revise(edit);
-  expect(revised.total).toBe(23999);
-  expect(revised.payments).toEqual(invoice.payments);
-  expect(invoice.subject).toBe('');
-  expect(() => revise({...edit, rate: '10.00'})).toThrow(/payments already recorded/);
-  expect(() => revise({...edit, dates: '31/11/2026'})).toThrow(/DD\/MM\/YYYY/);
+  expect(final.invoices[1]).toMatchObject({issued: true, jobs: [stored.jobs[1].id], payments: []});
+  expect(final.paymentEvents[0]).toMatchObject({invoice:final.invoices[1].id,amount:12000});
 });
 
 test('saving from an older tab cannot overwrite newer records', async ({page}) => {
@@ -134,81 +129,6 @@ test('saving from an older tab cannot overwrite newer records', async ({page}) =
   await page.getByRole('button', {name: 'Save job'}).click();
   await expect(page.getByRole('alert')).toContainText('changed in another window');
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), storageKey)).toEqual(updated);
-});
-
-test('an issued invoice can replace jobs and edit its printed billing details', async ({page}) => {
-  const original = previousRecords();
-  const [previous] = original.invoices;
-  original.jobs.push({id: 'available', client: 'client', period, date: '', site: 'Unbilled service',
-    note: '', qty: 1, rate: 15000});
-  await openExisting(page, original, 'invoices');
-  await page.getByRole('button', {name: /INV-000016/}).click();
-  await page.getByRole('button', {name: 'Edit PDF'}).click();
-  await page.getByRole('button', {name: 'Remove line'}).click();
-  await page.getByRole('button', {name: 'Save changes'}).click();
-  await expect(page.getByRole('alert')).toContainText('Keep at least one line');
-  await page.getByLabel('Existing jobs').selectOption('available');
-  await page.getByRole('button', {name: 'Add existing job'}).click();
-  await page.getByRole('button', {name: '+ New job'}).click();
-  const newLine = page.locator('[data-issued-line]').last();
-  await newLine.getByRole('textbox', {name: /^Description/}).fill('New service');
-  await newLine.getByLabel('Service dates (optional)').fill('12/11/2026, 14/11/2026');
-  await page.getByText('Billing and payment details', {exact: true}).click();
-  await page.getByLabel('Sender name').fill('Corrected sender');
-  await page.getByLabel('Billing address').fill('Corrected customer address');
-  await page.getByLabel('Payment instructions (optional)').fill('Corrected payment instructions');
-  await page.getByLabel('Invoice number').fill('INV-000016-R');
-  await page.getByRole('button', {name: 'Save changes'}).click();
-  await expect(page.getByRole('heading', {name: 'INV-000016-R'})).toBeVisible();
-
-  const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    page.getByRole('button', {name: 'Download PDF'}).click(),
-  ]);
-  const pdf = (await readFile(await download.path())).toString();
-  expect(pdf).toContain('Corrected sender');
-  expect(pdf).toContain('Corrected customer address');
-  expect(pdf).toContain('Corrected payment instructions');
-  expect(pdf).toContain('New service');
-  expect(pdf).toContain('Unbilled service');
-  expect(pdf).not.toContain('Large Commercial Building Entrance');
-
-  const stored = parseBackup(await page.evaluate(key => localStorage.getItem(key), storageKey));
-  const [revised] = stored.invoices;
-  expect(revised).toMatchObject({id: previous.id, issued: true, payments: previous.payments, total: 27000});
-  expect(stored.jobs.slice(0,2)).toEqual(original.jobs);
-  expect(stored.jobs[2]).toMatchObject({site: 'New service', period, date: '', note: '12/11/2026, 14/11/2026'});
-  expect(revised.jobs).toEqual(['available', stored.jobs[2].id]);
-  expect(stored.settings).toEqual(original.settings);
-  expect(stored.clients).toEqual(original.clients);
-  await page.getByRole('button', {name: 'Close', exact: true}).click();
-  await page.getByRole('link', {name: 'Jobs', exact: true}).click();
-  await page.getByLabel('Year').selectOption('2026');
-  await page.getByLabel('Month', {exact: false}).selectOption('11');
-  const releasedJob = page.getByRole('row').filter({hasText: 'Large Commercial Building Entrance'});
-  await expect(releasedJob.getByText('To invoice')).toBeVisible();
-});
-
-test('one job can be released from a grouped line on an older invoice', async ({page}) => {
-  const original = previousRecords();
-  original.jobs.push({...original.jobs[0], id: 'second', date: '2026-11-11', note: '', qty: 1});
-  const legacy = makeInvoice({...original, invoices: []}, {jobs: ['job', 'second'],
-    client: 'client', period, number: 'INV-000016', date: '2026-11-30', due: '2026-12-15'});
-  legacy.issued = true;
-  legacy.lines[0].site = 'Description previously edited in the PDF';
-  delete legacy.lines[0].jobs;
-  original.invoices = [legacy];
-  await openExisting(page, original, 'invoices');
-  await page.getByRole('button', {name: /INV-000016/}).click();
-  await page.getByRole('button', {name: 'Edit PDF'}).click();
-  await page.getByText('Linked jobs (2)', {exact: true}).click();
-  page.once('dialog', dialog => dialog.accept());
-  await page.getByRole('listitem').filter({hasText: '11/11/2026'}).getByRole('button', {name: 'Remove job'}).click();
-  await page.getByRole('button', {name: 'Save changes'}).click();
-  await expect(page.getByRole('heading', {name: 'INV-000016'})).toBeVisible();
-  const stored = parseBackup(await page.evaluate(key => localStorage.getItem(key), storageKey));
-  expect(stored.jobs).toEqual(original.jobs);
-  expect(stored.invoices[0]).toMatchObject({jobs: ['job'], total: 24000, lines: [{jobs: ['job'], qty: 2}]});
 });
 
 test('jobs start in the current month and the total follows the selected month or year', async ({page}) => {
@@ -264,12 +184,12 @@ test('All shows issued invoices across periods in issue order with their statuse
     {...legacy, id: 'paid', number: 'INV-2025', period: '2025-05', date: '2025-05-31',
       due: '2025-06-10', jobs: [], payments: [{id: 'paid-full', amount: legacy.total, date: '2025-06-01'}]},
     {...legacy, id: 'draft', issued: false, number: 'INV-DRAFT', period: '2024-01', date: '2024-01-31',
-      due: '2027-01-10', jobs: [], payments: []},
+      due: '2027-01-10', jobs: [], lines: [{...legacy.lines[0],dates:['2024-01-10']}], payments: []},
   );
   await openExisting(page, state, 'invoices');
   const rows = page.locator('#invoice-results .record');
   await expect(rows).toHaveText([/INV-000016.*5 days overdue/s, /INV-2025.*Paid/s]);
-  await expect(page.getByLabel('Year')).toBeHidden();
+  await expect(page.getByLabel('Year')).toHaveValue('');
 
   const search = page.getByRole('searchbox', {name: 'Search invoices'});
   await search.fill('inv-2025');
@@ -279,9 +199,10 @@ test('All shows issued invoices across periods in issue order with their statuse
   await page.getByLabel('Year').selectOption('2024');
   await page.getByLabel('Month', {exact: false}).selectOption('01');
   await rows.first().click();
-  await page.getByRole('button', {name: 'Mark as issued'}).click();
+  await issueDraft(page);
   await page.getByRole('button', {name: 'Close', exact: true}).click();
   await page.getByRole('button', {name: 'All', exact: true}).click();
+  await page.getByLabel('Year').selectOption('');
   await expect(rows).toHaveText([/INV-DRAFT.*Outstanding/s, /INV-000016/s, /INV-2025/s]);
 
   await page.reload();
@@ -309,9 +230,8 @@ test('marking an invoice paid records only its remaining balance and refreshes t
   await page.getByRole('button', {name: 'Close', exact: true}).click();
   await expect(row.locator('.pill')).toHaveText('Paid');
   const stored=parseBackup(await page.evaluate(key => localStorage.getItem(key), storageKey));
-  expect(stored.invoices[0].payments).toMatchObject([
-    state.invoices[0].payments[0], {amount: 14000, date: '2026-12-10'},
-  ]);
+  expect(stored.invoices[0]).toEqual(state.invoices[0]);
+  expect(stored.paymentEvents).toMatchObject([{invoice:state.invoices[0].id,amount:14000,date:'2026-12-10'}]);
 });
 
 test('the app entrance plays once and respects reduced motion', async ({page}) => {
@@ -331,4 +251,118 @@ test('the app entrance plays once and respects reduced motion', async ({page}) =
   await page.emulateMedia({reducedMotion: 'reduce'});
   await page.reload();
   await expect(page.locator('#app')).toHaveCSS('animation-name', 'none');
+});
+
+
+test('status filters start across service periods and receipts use payment dates', async ({page}) => {
+  await page.clock.setFixedTime(new Date('2026-12-20T12:00:00Z'));
+  await openExisting(page,previousRecords(),'invoices');
+  const rows=page.locator('#invoice-results .record');
+  await page.getByRole('button',{name:'Overdue',exact:true}).click();
+  await expect(rows).toHaveCount(1);
+  await page.getByLabel('Year').selectOption('2026');
+  await page.getByLabel('Month',{exact:true}).selectOption('12');
+  await expect(rows).toHaveCount(0);
+  await page.getByLabel('Year').selectOption('');
+  await expect(rows).toHaveCount(1);
+  await page.getByRole('link',{name:'Overview',exact:true}).click();
+  const metrics=page.getByRole('region',{name:'Period totals'});
+  await expect(metrics.locator('.metric').filter({hasText:'Received by payment date'})).toContainText('£100.00');
+  await expect(page.getByRole('list',{name:'Balances by days overdue'})).toContainText('£140.00');
+  await page.getByLabel('Month',{exact:true}).selectOption('11');
+  await expect(metrics.locator('.metric').filter({hasText:'Received by payment date'})).toContainText('£0.00');
+});
+
+test('changing payment status preserves issued data, and reversal keeps a reason and history', async ({page}) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
+  const original=previousRecords();
+  await openExisting(page,original,'invoices');
+  await page.locator('#invoice-results .record').click();
+  await page.getByRole('button',{name:'Mark as paid'}).click();
+  const date=page.getByLabel('Payment date',{exact:true});
+  await date.fill('2026-12-20');
+  expect(await date.evaluate(el=>el.validity.rangeOverflow)).toBe(true);
+  await page.getByRole('button',{name:'Confirm payment'}).click();
+  expect(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),storageKey)).toEqual(original);
+  await date.fill('2026-12-11');
+  await page.getByRole('button',{name:'Confirm payment'}).click();
+  await page.getByText('Payment history',{exact:true}).click();
+  await page.getByRole('row').filter({hasText:'11/12/2026'}).getByRole('button',{name:'Reverse'}).click();
+  await page.getByRole('textbox',{name:'Reason'}).fill('Duplicate bank entry');
+  await page.getByRole('button',{name:'Confirm reversal'}).click();
+  await page.getByText('Payment history',{exact:true}).click();
+  await expect(page.getByText(/Duplicate bank entry/)).toBeVisible();
+  const stored=parseBackup(await page.evaluate(key=>localStorage.getItem(key),storageKey));
+  expect(stored.invoices).toEqual(original.invoices);
+  expect(stored.paymentEvents[1]).toMatchObject({reverses:stored.paymentEvents[0].id,reason:'Duplicate bank entry'});
+});
+
+test('backup restore blocks an older snapshot and previews a clean restore', async ({page}) => {
+  const original=previousRecords();
+  await openExisting(page,original,'dados');
+  const input=page.locator('#backup-file');
+  const backup=data=>({name:'backup.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});
+  await input.setInputFiles(backup({...original,invoices:[]}));
+  await expect(page.locator('#toast')).toContainText('would overwrite issued invoices');
+  await input.setInputFiles(backup(original));
+  await expect(page.getByRole('heading',{name:'Preview backup'})).toBeVisible();
+  await expect(page.getByText(/1 issued invoices/)).toBeVisible();
+  await page.getByRole('button',{name:'Close',exact:true}).click();
+  expect(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),storageKey)).toEqual(original);
+
+  await page.evaluate(key=>localStorage.removeItem(key),storageKey);
+  await page.reload();
+  await input.setInputFiles(backup(original));
+  await page.getByRole('button',{name:'Restore backup'}).click();
+  await expect(page.locator('#toast')).toContainText('Backup imported');
+  const stored=parseBackup(await page.evaluate(key=>localStorage.getItem(key),storageKey));
+  expect(stored.invoices).toEqual(original.invoices);
+  expect(()=>preservePublished(stored,{...stored,invoices:[{...stored.invoices[0],number:'changed'}]})).toThrow(/overwrite/);
+});
+
+test('new drafts preserve per-job rounding and the model rejects future payments', () => {
+  const state=previousRecords();
+  const jobs=Array.from({length:4},(_,i)=>({...state.jobs[0],id:'new-'+i,qty:.25,rate:3333}));
+  state.jobs.push(...jobs);
+  const draft=makeInvoice(state,{jobs:jobs.map(job=>job.id),client:'client',period,number:'R-1',date:'2026-11-30',due:'2026-12-10'});
+  expect(draft.lines).toHaveLength(4);
+  expect(draft.lines.every(line=>line.qty===.25 && line.rate===3333 && line.amount===833)).toBe(true);
+  expect(draft.total).toBe(3332);
+  expect(()=>addPayment(state,state.invoices[0],100,'2999-01-01')).toThrow(/no later than today/);
+});
+
+test('new invoices download a Unicode PDF with confirmed supply dates', async ({page}) => {
+  const state=previousRecords();
+  state.invoices=[];
+  state.clients[0].name='Łódź Café';
+  state.jobs[0].site='Święta';
+  await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
+  await openExisting(page,state,'trabalhos');
+  await page.getByLabel('Month',{exact:true}).selectOption('11');
+  await page.getByRole('searchbox',{name:'Search jobs'}).fill('swieta');
+  await page.getByLabel('Billing status').selectOption('unbilled');
+  await expect(page.getByRole('region',{name:'Jobs total'})).toContainText('£240.00');
+  await page.getByRole('button',{name:'Create invoice'}).click();
+  await page.getByRole('button',{name:'Create draft'}).click();
+  await issueDraft(page);
+  const pdf=await downloadedPdf(page);
+  expect(pdf.toString()).toContain('/ToUnicode');
+  expect(pdf.toString()).toContain('Supply  06/11/2026');
+  expect(pdf.toString()).toContain('office@example.test');
+  const stored=parseBackup(await page.evaluate(key=>localStorage.getItem(key),storageKey));
+  expect(stored.invoices[0]).toMatchObject({documentVersion:2,supplyFrom:'2026-11-06',supplyTo:'2026-11-06'});
+  await page.reload();
+  await page.locator('#invoice-results .record').click();
+  expect(await downloadedPdf(page)).toEqual(pdf);
+});
+
+test('receipts CSV protects spreadsheet cells and preserves the payment date', async ({page}) => {
+  const state=previousRecords();
+  state.invoices[0].client.name='=Example Client';
+  await openExisting(page,state,'dados');
+  const [download]=await Promise.all([
+    page.waitForEvent('download'),page.getByRole('button',{name:'Download receipts CSV'}).click(),
+  ]);
+  const csv=await readFile(await download.path(),'utf8');
+  expect(csv).toContain('"INV-000016","\'=Example Client","2026-12-02","100.00"');
 });

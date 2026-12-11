@@ -92,6 +92,8 @@ main{margin-left:222px;min-height:100vh;padding:32px clamp(20px,3.4vw,55px) 45px
 .jobs-total { margin-bottom: 16px; }
 .jobs-total h2 + span { display: block; margin-top: 4px; }
 .filters label > span { margin: 0; }
+.job-selects { margin: 12px 0 0; }
+.job-selects select { min-width: 0; max-width: min(15rem, 50vw); }
 
 .invoice-balance {
   display: flex;
