@@ -29,9 +29,9 @@ try {
 } catch {
   error = "Your records could not be loaded. Check your browser storage or import a backup before adding new records.";
 }
-let [year,month] = today().split("-");
-let jobsYear = year;
-let jobsMonth = month;
+const [currentYear,currentMonth] = today().split("-");
+const overviewPeriod = {year:currentYear, month:currentMonth};
+const jobPeriodFilter = {year:currentYear, month:currentMonth};
 let toastTimeout;
 const invoiceFilters = {status:"all", search:"", year:"", month:""};
 const jobFilters = {search:"",client:"",billing:""};
@@ -86,22 +86,27 @@ function navigate(tab) {
   else location.hash=tab;
 }
 const currentTab = () => range.has(location.hash.slice(1)) ? location.hash.slice(1) : "resumo";
-const period = () => month ? year+"-"+month : year;
-const jobsPeriod = () => jobsMonth ? jobsYear+"-"+jobsMonth : jobsYear;
+const periodKey = ({year,month}) => year && month ? year+"-"+month : year;
+const period = () => periodKey(overviewPeriod);
+const jobsPeriod = () => periodKey(jobPeriodFilter);
 const belongs = value => value.startsWith(period());
 const clientName = key => state.clients.find(client=>client.id===key)?.name || "Client";
 const attachedJobs = () => new Map(state.invoices.flatMap(invoice=>invoice.jobs.map(job=>[job,invoice])));
 function heading(title,description,actions="") {
   return `<header class="hero"><div><h1>${title}</h1><p class="muted">${description}</p></div><div class="actions">${actions}</div></header>`;
 }
-function filters(selectedYear=year,selectedMonth=month,allMonths="All months",allPeriods=false) {
+function periodFilters({year:selectedYear,month:selectedMonth}) {
   const currentYear=Number(today().slice(0,4));
   const years=new Set([String(currentYear),String(currentYear-1),String(currentYear+1)]);
   if(selectedYear) years.add(selectedYear);
   state.jobs.forEach(j=>years.add(jobPeriod(j).slice(0,4)));
-  state.invoices.forEach(i=>years.add(i.period.slice(0,4)));
-  return `<div class="filters"><label><span id="year-label">Year</span> <select id="year" aria-labelledby="year-label">${allPeriods ? `<option value="">All periods</option>` : ""}${[...years].sort().reverse().map(value=>`<option ${value===selectedYear?"selected":""}>${value}</option>`).join("")}</select></label>
-  <label><span id="month-label">Month</span> <select id="month" aria-labelledby="month-label" ${allPeriods && !selectedYear ? "disabled" : ""}><option value="" ${selectedMonth===""?"selected":""}>${allMonths}</option>${months.map((name,index)=>{
+  for(const invoice of state.invoices) {
+    years.add(invoice.period.slice(0,4));
+    for(const payment of invoice.payments) years.add(payment.date.slice(0,4));
+  }
+  for(const payment of state.paymentEvents ?? []) if(!payment.reverses) years.add(payment.date.slice(0,4));
+  return `<div class="filters"><label><span id="year-label">Year</span> <select id="year" aria-labelledby="year-label"><option value="">All periods</option>${[...years].sort().reverse().map(value=>`<option ${value===selectedYear?"selected":""}>${value}</option>`).join("")}</select></label>
+  <label><span id="month-label">Month</span> <select id="month" aria-labelledby="month-label" ${!selectedYear ? "disabled" : ""}><option value="" ${selectedMonth===""?"selected":""}>All months</option>${months.map((name,index)=>{
     const value=String(index+1).padStart(2,"0");
     return `<option value="${value}" ${value===selectedMonth?"selected":""}>${name}</option>`;
   }).join("")}</select></label></div>`;
@@ -142,23 +147,23 @@ function receivablesPanel() {
 }
 function overview() {
   const jobs=sortedJobs().filter(job=>belongs(jobPeriod(job)));
+  const summaryYear=overviewPeriod.year || today().slice(0,4);
   const annual=months.map((name,i)=>{
-    const value=daysForMonth(year,i+1);
-    return `<tr class="${value===period()?"active-month":""}"><td>${button(name,"view-month",value.slice(5),"quiet inline")}</td>
+    const value=daysForMonth(summaryYear,i+1);
+    return `<tr class="${value===period()?"active-month":""}"><td>${button(name,"view-month",value,"quiet inline")}</td>
     ${report(state,value).map(cents=>`<td class="num">${gbp(cents)}</td>`).join("")}</tr>`;
   }).join("");
   return heading("Overview","Track your jobs and payments.")+
-    `<nav class="quick-actions" aria-label="Quick actions">${button("+ Job","new-job","","primary")}${button("+ Invoice","new-invoice")}${button("+ Client","new-client")}</nav>`+
-    filters()+
+    periodFilters(overviewPeriod)+
     (!state.settings.name || !state.clients.length ? `<div class="notice"><strong>Set up your first invoice</strong><p class="small">Add your business details and a client to get started.</p><div class="actions">${button("My details","go","dados","quiet")}</div></div>` : "")+
     `<section class="metrics" aria-label="Period totals">${report(state,period()).map((amount,i)=>`<article class="metric"><span>${columns[i]}</span><strong>${gbp(amount)}</strong></article>`).join("")}</section>
     ${receivablesPanel()}
     <section class="panel"><div class="panel-head"><h2>Recent invoices</h2><a href="#invoices">View invoices</a></div>
     ${invoiceList(state.invoices.filter(i=>belongs(i.period)).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,4))}
     </section>
-    <section class="panel"><div class="panel-head"><div><h2>Recent jobs</h2><p class="muted small">${month ? monthLabel(period()) : year}</p></div><a href="#trabalhos">View jobs</a></div>
-    ${jobs.length ? workTable(jobs.slice(0,5)) : empty("No jobs in this period","Jobs for the selected period will appear here.",button("Add job","new-job","","primary"))}</section>
-    <section class="panel"><div class="panel-head"><div><h2>Annual summary</h2><p class="muted small">Work and invoices by service month. Receipts by payment date.</p></div></div>
+    <section class="panel"><div class="panel-head"><div><h2>Recent jobs</h2><p class="muted small">${overviewPeriod.month ? monthLabel(period()) : overviewPeriod.year || "All periods"}</p></div><a href="#trabalhos">View jobs</a></div>
+    ${jobs.length ? workTable(jobs.slice(0,5)) : empty("No jobs in this period","Jobs for the selected period will appear here.")}</section>
+    <section class="panel"><div class="panel-head"><div><h2>Annual summary · ${summaryYear}</h2><p class="muted small">Work and invoices by service month. Receipts by payment date.</p></div></div>
     ${table([["Month"],...columns.map(c=>[c,"num"])],annual,"overview-table")}</section>`;
 }
 function jobResults() {
@@ -180,10 +185,10 @@ function jobList(jobs) {
 }
 function jobsPage() {
   const {jobs,total}=jobResults();
-  const label=jobsMonth ? monthLabel(jobsPeriod()) : `Full year ${jobsYear}`;
+  const label=jobPeriodFilter.month ? monthLabel(jobsPeriod()) : jobPeriodFilter.year ? `Full year ${jobPeriodFilter.year}` : "All periods";
   return heading("Jobs","Track services, rates and dates.",button("+ Job","new-job","","primary"))+
     `<section class="metric jobs-total" aria-labelledby="jobs-total-title"><h2 id="jobs-total-title">Jobs total</h2><span>${label}</span><strong id="job-result-total" aria-live="polite">${gbp(total)}</strong></section>`+
-    filters(jobsYear,jobsMonth,"Full year")+`<section class="panel"><div class="list-controls">
+    periodFilters(jobPeriodFilter)+`<section class="panel"><div class="list-controls">
     ${searchField("Search jobs","job-search",jobFilters.search,"Site or notes")}
     <div class="filters job-selects">
       <label><span id="job-client-label">Client</span><select id="job-client" aria-labelledby="job-client-label"><option value="">All clients</option>${options(jobFilters.client)}</select></label>
@@ -207,8 +212,7 @@ function invoiceResults() {
   const type=invoiceFilters.status;
   const invoices=state.invoices.filter(inv=>{
     if (!fold(inv.number+" "+inv.client.name).includes(search)) return false;
-    const {year,month}=invoiceFilters;
-    if(year && !inv.period.startsWith(month ? year+"-"+month : year)) return false;
+    if(!inv.period.startsWith(periodKey(invoiceFilters))) return false;
     if(type==="all") return inv.issued;
     if(type==="open") return inv.issued && !superseded(state,inv) && outstanding(state,inv)>0;
     return status(state,inv)[1]===type;
@@ -222,7 +226,7 @@ function invoiceResults() {
 }
 function invoicePage() {
   return heading("Invoices","Issue invoices, download PDFs and record payments.",button("+ Invoice","new-invoice","","primary"))+
-    filters(invoiceFilters.year,invoiceFilters.month,"All months",true)+`<section class="panel"><div class="list-controls">
+    periodFilters(invoiceFilters)+`<section class="panel"><div class="list-controls">
     ${searchField("Search invoices","invoice-search",invoiceFilters.search,"Client or invoice number")}
     <div class="filter-chips" role="group" aria-label="Invoice status">${statusFilters.map(([key,label])=>`<button type="button" data-action="invoice-filter" data-key="${key}" aria-pressed="${invoiceFilters.status===key}">${label}</button>`).join("")}</div>
     </div><div id="invoice-results">${invoiceResults()}</div></section>`;
@@ -310,6 +314,30 @@ function accountingPage() {
         ${closes.length ? table([["Version"],["Saved on"],["File"]],closeRows) : ""}</section>`}`;
 }
 
+// HMRC Making Tax Digital quarterly update direction, section 1 (self-employment).
+const transactionCategories={
+  expense:["Stock and materials","Construction subcontractor payments","Wages and other staff costs",
+    "Vehicle and travel costs","Rent, rates, utilities and insurance","Repairs and equipment maintenance",
+    "Phone, stationery and office costs","Advertising","Business entertainment","Loan interest",
+    "Bank and card charges","Accounting, legal and professional fees","Other business expenses"],
+  income:["Turnover (sales and services)","Other business income"],
+  transfer:["Transfer between own accounts","Owner contribution","Owner withdrawal","Other personal movement"],
+  advance:["Customer advance","Customer overpayment","Unidentified deposit"]
+};
+function categoriesFor(kind,direction) {
+  const categories=transactionCategories[kind] ?? [];
+  if(kind!=="transfer") return categories;
+  return categories.filter(category=>category!==(direction==="out" ? "Owner contribution" : "Owner withdrawal"));
+}
+function categoryOptions(kind,direction) {
+  return '<option value="">Choose a category</option>'+categoriesFor(kind,direction).map(label=>`<option>${label}</option>`).join("");
+}
+function categoryHint(kind) {
+  if(kind==="expense") return "HMRC reporting categories. Check whether the expense is allowable.";
+  if(kind==="income") return "HMRC income categories. Use turnover for sales and services.";
+  return kind==="transfer" ? "Internal category. Transfers stay outside income and expense totals." :
+    "Internal category. Review and allocate the receipt when identified.";
+}
 function entryForm() {
   show("Record transaction",`<form data-form="book-entry" id="cash-entry"><div class="form-grid">
     <label><span>Type</span><select name="kind"><option value="expense">Expense</option><option value="income">Other income</option><option value="transfer">Transfer / personal</option><option value="advance">Unallocated receipt</option></select></label>
@@ -317,11 +345,12 @@ function entryForm() {
     ${field("Payment date","date",today(),`required max="${today()}"`,"date")}
     ${field("Amount (£)","amount","","required inputmode='decimal'")}
     ${field("Activity (optional)","activity","","maxlength=100")}
-    ${field("Category","category","","required maxlength=100 list='book-categories'")}
+    <label class="span"><span>Category</span><select name="category" required aria-label="Category" aria-describedby="category-hint">${categoryOptions("expense")}</select>
+    <span id="category-hint" class="muted small">${categoryHint("expense")}</span></label>
     ${field("Reference (optional)","reference","","maxlength=140")}
     ${area("Description","description","","required maxlength=250")}
     <label class="span"><span>Evidence (optional, up to 500 KB)</span><input type="file" name="evidence" accept="image/jpeg,image/png,application/pdf"></label>
-    </div><datalist id="book-categories"><option>Sales</option><option>Materials</option><option>Travel</option><option>Office costs</option><option>Insurance</option><option>Professional fees</option><option>Bank charges</option><option>Other</option></datalist>
+    </div>
     ${formError}<div class="actions"><button class="primary">Save transaction</button></div></form>`);
 }
 function bankForm() {
@@ -402,9 +431,9 @@ function clientForm(client={}) {
 }
 const options = selected => state.clients.map(c=>`<option value="${h(c.id)}" ${c.id===selected?"selected":""}>${h(c.name)}</option>`).join("");
 function defaultServiceMonth() {
-  const currentMonth=today().slice(5,7);
-  if(currentTab()==="trabalhos") return jobsYear+"-"+(jobsMonth || currentMonth);
-  return month ? period() : today().slice(0,7);
+  const [year,month]=today().split("-");
+  const filter=currentTab()==="trabalhos" ? jobPeriodFilter : currentTab()==="invoices" ? invoiceFilters : overviewPeriod;
+  return (filter.year || year)+"-"+(filter.month || month);
 }
 function workForm(job={}) {
   if(!state.clients.length) {
@@ -759,7 +788,7 @@ const actions = {
   },
 
   go:key=>{close();navigate(key);},
-  "view-month":key=>{month=key;render();},
+  "view-month":key=>{[overviewPeriod.year,overviewPeriod.month]=key.split("-");render();},
   close,
   "invoice-filter":key=>{invoiceFilters.status=key;render();},
   "client-filter":key=>{customerFilters.open=key==="open";render();},
@@ -857,20 +886,18 @@ document.addEventListener("click", async event=>{
 });
 document.addEventListener("change", event=>{
   const el=event.target;
+  if(el.form?.id==="cash-entry" && ["kind","direction"].includes(el.name)) {
+    const {kind,direction,category}=el.form.elements;
+    category.innerHTML=categoryOptions(kind.value,direction.value);
+    el.form.querySelector("#category-hint").textContent=categoryHint(kind.value);
+  }
   if(el.id==="accounting-year") {accountingYear=Number(el.value);render();}
   if(el.id==="accounting-activity") {accountingActivity=el.value;render();}
   if(el.id==="year" || el.id==="month") {
-    const isJobs=currentTab()==="trabalhos";
-    if(currentTab()==="invoices") {
-      invoiceFilters[el.id]=el.value;
-      if(!invoiceFilters.year) invoiceFilters.month="";
-    } else if(el.id==="year") {
-      if(isJobs) jobsYear=el.value;
-      else year=el.value;
-    } else {
-      if(isJobs) jobsMonth=el.value;
-      else month=el.value;
-    }
+    const filters={resumo:overviewPeriod,trabalhos:jobPeriodFilter,invoices:invoiceFilters};
+    const selected=filters[currentTab()];
+    selected[el.id]=el.value;
+    if(!selected.year) selected.month="";
     render();
   }
   if(el.id==="job-client" || el.id==="job-billing") {
@@ -902,6 +929,7 @@ document.addEventListener("input",event=>{
 });
 const forms = {
   async "book-entry"(data,key,form) {
+    if(!categoriesFor(data.kind,data.direction).includes(data.category)) throw Error("Choose a category for this transaction type.");
     const file=form.elements.evidence.files[0];
     let attachment;
     if(file) {
@@ -996,7 +1024,7 @@ const forms = {
       if(key) Object.assign(draft.jobs.find(j=>j.id===key),{...data,qty,rate});
       else draft.jobs.push({...data,id:id(),qty,rate});
     },"Job saved.",false);
-    if(!data.period.startsWith(jobsPeriod())) [jobsYear,jobsMonth]=data.period.split("-");
+    if(!data.period.startsWith(jobsPeriod())) [jobPeriodFilter.year,jobPeriodFilter.month]=data.period.split("-");
     close();
     navigate("trabalhos");
   },

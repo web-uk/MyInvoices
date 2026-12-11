@@ -146,7 +146,7 @@ test('jobs start in the current month and the total follows the selected month o
   await month.selectOption('11');
   await expect(total).toContainText('November 2026');
   await expect(total).toContainText('£240.00');
-  await month.selectOption({label: 'Full year'});
+  await month.selectOption({label: 'All months'});
   await year.selectOption('2025');
   await expect(total).toContainText('Full year 2025');
   await expect(total).toContainText('£120.00');
@@ -382,7 +382,7 @@ test('accounting splits the UK tax-year boundary and keeps the saved closing ver
   await page.getByRole('button',{name:'+ Transaction',exact:true}).click();
   await page.getByLabel('Payment date').fill('2026-04-05');
   await page.getByLabel('Amount (£)',{exact:true}).fill('12.50');
-  await page.getByLabel('Category',{exact:true}).fill('Materials');
+  await page.getByLabel('Category',{exact:true}).selectOption('Stock and materials');
   await page.getByLabel('Description',{exact:true}).fill('Test supplies');
   await page.locator('input[name=evidence]').setInputFiles({name:'proof.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 fixture')});
   await page.getByRole('button',{name:'Save transaction'}).click();
@@ -460,4 +460,50 @@ test('CIS settles the gross balance and matches the net bank amount', async ({pa
   await expect(totals.locator('.metric').filter({hasText:'CIS withheld'})).toContainText('£48.00');
   const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export CSV'}).click()]);
   expect((await readFile(await download.path(),'utf8'))).toContain('"240","192","48"');
+});
+
+test('Overview and Jobs share the invoice period controls and text-only navigation fits on mobile', async ({page}) => {
+  await page.setViewportSize({width:320,height:740});
+  await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
+  await openExisting(page,previousRecords(),'resumo');
+  const nav=page.getByRole('navigation',{name:'Sections'});
+  await expect(nav.locator('a span, a svg, a img')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/^\+ (Job|Invoice|Client)$/})).toHaveCount(0);
+  for(const view of ['Overview','Jobs','Invoices']) {
+    await nav.getByRole('link',{name:view,exact:true}).click();
+    const year=page.getByLabel('Year',{exact:true});
+    const month=page.getByLabel('Month',{exact:true});
+    await year.selectOption({label:'All periods'});
+    await expect(month).toBeDisabled();
+    if(view==='Overview') await expect(page.getByRole('region',{name:'Period totals'})).toContainText('£240.00');
+    if(view==='Jobs') await expect(page.getByRole('region',{name:'Jobs total'})).toContainText('£240.00');
+    await year.selectOption('2026');
+    await expect(month).toBeEnabled();
+    await expect(month).toHaveValue('');
+    await month.selectOption('11');
+    await expect(month).toHaveValue('11');
+  }
+  expect(await nav.evaluate(node=>node.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test('transaction categories switch with type and transfer direction', async ({page}) => {
+  await openExisting(page,previousRecords(),'accounting');
+  await page.getByRole('button',{name:'+ Transaction',exact:true}).click();
+  const category=page.getByLabel('Category',{exact:true});
+  await expect(category.locator('option')).toHaveCount(14);
+  await category.selectOption('Stock and materials');
+  await page.getByRole('combobox',{name:/^Type/}).selectOption('income');
+  await expect(category).toHaveValue('');
+  await expect(category.locator('option')).toHaveText(['Choose a category','Turnover (sales and services)','Other business income']);
+  await page.getByRole('combobox',{name:/^Type/}).selectOption('transfer');
+  await expect(category.getByRole('option',{name:'Owner contribution'})).toHaveCount(1);
+  await page.getByRole('combobox',{name:/^Transfer direction/}).selectOption('out');
+  await expect(category.getByRole('option',{name:'Owner withdrawal'})).toHaveCount(1);
+  await expect(category.getByRole('option',{name:'Owner contribution'})).toHaveCount(0);
+  await page.getByRole('combobox',{name:/^Type/}).selectOption('advance');
+  await category.selectOption('Customer overpayment');
+  await page.getByLabel('Amount (£)',{exact:true}).fill('80.00');
+  await page.getByLabel('Description',{exact:true}).fill('Sample deposit');
+  await page.getByRole('button',{name:'Save transaction'}).click();
+  await expect(page.locator('#app').getByText('Customer overpayment',{exact:true})).toBeVisible();
 });
