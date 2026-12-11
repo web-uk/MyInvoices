@@ -160,3 +160,32 @@ main{margin-left:222px;min-height:100vh;padding:32px clamp(20px,3.4vw,55px) 45px
   .bank-table tbody td:nth-child(3) { grid-area:1/2; color:var(--ink); font-size:inherit; }
   .bank-table tbody td:nth-child(4) { grid-area:2/2; text-align:right; }
 }
+
+/* Overview */
+.metric small { display:block; margin-top:4px; color:var(--muted); }
+.overview-current { margin-bottom:16px; }
+.overview-current .panel-head > strong { font-size:clamp(1.2rem,3vw,1.8rem); white-space:nowrap; }
+.overview-current .form-body { padding-bottom:12px; }
+.overview-current summary,.overview-detail summary,.overview-values summary { color:var(--accent); cursor:pointer; font-weight:650; }
+.overview-detail { padding:13px 16px; }
+.overview-chart ~ .overview-detail { margin-top:12px; }
+.overview-legend { display:flex; flex-wrap:wrap; gap:8px 16px; margin:10px 0; color:var(--muted); font-size:.875rem; }
+.overview-legend span::before { content:""; display:inline-block; width:.7em; height:.7em; border-radius:2px; margin-right:6px; background:var(--accent); }
+.overview-legend span:nth-child(2)::before { background:#27857f; }
+.overview-plot-scroll { overflow:auto; padding:4px; }
+.overview-plot { display:grid; grid-template-columns:repeat(var(--points),minmax(44px,1fr)); }
+.overview-point { display:flex; flex-direction:column; gap:5px; padding:3px 1px; font-size:.73rem; color:var(--muted); border:1px solid transparent; background:transparent; }
+.overview-point[aria-pressed="true"] { border-color:#c7b6f3; background:#f1edff; color:var(--ink); }
+.overview-bars { display:flex; justify-content:center; gap:3px; height:112px; width:100%; border-bottom:1px solid var(--line); }
+.overview-bar-track { display:flex; position:relative; width:17%; max-width:28px; align-items:flex-end; }
+.overview-bar { background:var(--accent); width:100%; height:var(--bar); border-radius:4px 4px 0 0; }
+.overview-bar-track:nth-child(2) .overview-bar { background:#27857f; }
+.has-negative .overview-bar { position:absolute; bottom:50%; height:calc(var(--bar) / 2); }
+.has-negative .overview-bar.negative { top:50%; bottom:auto; border-radius:0 0 4px 4px; }
+.has-negative .overview-bars { background:linear-gradient(transparent calc(50% - .5px),var(--line) 50%,transparent calc(50% + .5px)); }
+.overview-values { margin-top:12px; }
+.overview-values .table-scroll,.overview-current .table-scroll { margin-top:8px; }
+.chart-empty { padding:15px 0; }
+.overview-breakdown { margin:10px 0; }
+.overview-breakdown > div { display:flex; gap:8px; justify-content:space-between; padding:5px 0; }
+.overview-breakdown dd { margin:0; font-weight:650; white-space:nowrap; }

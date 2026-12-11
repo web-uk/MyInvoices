@@ -131,7 +131,7 @@ test('saving from an older tab cannot overwrite newer records', async ({page}) =
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), storageKey)).toEqual(updated);
 });
 
-test('jobs start in the current month and the total follows the selected month or year', async ({page}) => {
+test('jobs start in all periods and the total follows the selected month or year', async ({page}) => {
   await page.clock.setFixedTime(new Date('2026-12-20T12:00:00Z'));
   const state=previousRecords();
   state.jobs.push({...state.jobs[0], id: 'previous-year', date: '2025-12-16', qty: 1});
@@ -139,10 +139,11 @@ test('jobs start in the current month and the total follows the selected month o
   const total = page.getByRole('region', {name: 'Jobs total'});
   const year = page.getByLabel('Year', {exact: true});
   const month = page.getByLabel('Month', {exact: true});
-  await expect(total).toContainText('December 2026');
-  await expect(total).toContainText('£0.00');
-  await expect(page.getByRole('heading', {name: '0 jobs'})).toBeVisible();
-
+  await expect(total).toContainText('All periods');
+  await expect(total).toContainText('£360.00');
+  await expect(year).toHaveValue('');
+  await expect(month).toBeDisabled();
+  await year.selectOption('2026');
   await month.selectOption('11');
   await expect(total).toContainText('November 2026');
   await expect(total).toContainText('£240.00');
@@ -162,6 +163,7 @@ test('jobs start in the current month and the total follows the selected month o
   await expect(total).toContainText('£313.50');
   await expect(month).toHaveValue('');
   await page.getByRole('link', {name: 'Overview'}).click();
+  await page.getByLabel('Year', {exact: true}).selectOption('2026');
   await page.getByLabel('Month', {exact: true}).selectOption('02');
   await page.getByRole('link', {name: 'Jobs', exact: true}).click();
   await expect(total).toContainText('£313.50');
@@ -267,10 +269,11 @@ test('status filters start across service periods and receipts use payment dates
   await expect(rows).toHaveCount(1);
   await page.getByRole('link',{name:'Overview',exact:true}).click();
   const metrics=page.getByRole('region',{name:'Period totals'});
-  await expect(metrics.locator('.metric').filter({hasText:'Received by payment date'})).toContainText('£100.00');
-  await expect(page.getByRole('list',{name:'Balances by days overdue'})).toContainText('£140.00');
+  await expect(metrics.locator('.metric').filter({hasText:'Net recorded cash'})).toContainText('£100.00');
+  await expect(metrics.locator('.metric').filter({hasText:'Outstanding'})).toContainText('£140.00');
+  await page.getByLabel('Year',{exact:true}).selectOption('2026');
   await page.getByLabel('Month',{exact:true}).selectOption('11');
-  await expect(metrics.locator('.metric').filter({hasText:'Received by payment date'})).toContainText('£0.00');
+  await expect(metrics.locator('.metric').filter({hasText:'Net recorded cash'})).toContainText('£0.00');
 });
 
 test('changing payment status preserves issued data, and reversal keeps a reason and history', async ({page}) => {
@@ -338,6 +341,7 @@ test('new invoices download a Unicode PDF with confirmed supply dates', async ({
   state.jobs[0].site='Święta';
   await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
   await openExisting(page,state,'trabalhos');
+  await page.getByLabel('Year',{exact:true}).selectOption('2026');
   await page.getByLabel('Month',{exact:true}).selectOption('11');
   await page.getByRole('searchbox',{name:'Search jobs'}).fill('swieta');
   await page.getByLabel('Billing status').selectOption('unbilled');
@@ -506,4 +510,33 @@ test('transaction categories switch with type and transfer direction', async ({p
   await page.getByLabel('Description',{exact:true}).fill('Sample deposit');
   await page.getByRole('button',{name:'Save transaction'}).click();
   await expect(page.locator('#app').getByText('Customer overpayment',{exact:true})).toBeVisible();
+});
+
+test('overview separates all recorded cash, outstanding invoices and current-month jobs', async ({page}) => {
+  await page.setViewportSize({width:320,height:740});
+  await page.clock.setFixedTime(new Date('2026-12-20T12:00:00Z'));
+  const state=previousRecords();
+  state.jobs.push({...state.jobs[0],id:'new-job',date:'2026-12-12',site:'December visit',qty:1,rate:9000});
+  state.books={entries:[
+    {id:'other-income',kind:'income',date:'2026-10-07',category:'Turnover',description:'Cash sale',amount:5000,reference:'',activity:''},
+    {id:'expense',kind:'expense',date:'2026-12-08',category:'Materials',description:'Materials',amount:2500,reference:'',activity:''},
+    {id:'transfer',kind:'transfer',date:'2026-12-09',category:'Owner contribution',description:'Owner transfer',amount:8000,reference:'',activity:''}
+  ],bank:[],matches:[],closes:[],credits:[],deliveries:[]};
+  await openExisting(page,state,'resumo');
+  const totals=page.getByRole('region',{name:'Period totals'});
+  await expect(page.getByLabel('Year',{exact:true})).toHaveValue('');
+  await expect(page.getByLabel('Month',{exact:true})).toHaveValue('');
+  await expect(totals.locator('.metric').filter({hasText:'Jobs recorded'})).toContainText('£330.00');
+  await expect(totals.locator('.metric').filter({hasText:'Net recorded cash'})).toContainText('£125.00');
+  const monthly=page.getByRole('region',{name:'Jobs this month'});
+  await expect(monthly).toContainText('£90.00');
+  await monthly.getByText('View this month’s jobs').click();
+  await expect(monthly.getByText('December visit')).toBeVisible();
+  await page.getByRole('button',{name:/October 2026.*Money in £50.00/}).click();
+  await expect(page.getByLabel('Month',{exact:true})).toHaveValue('10');
+  await expect(totals.locator('.metric').filter({hasText:'Net recorded cash'})).toContainText('£50.00');
+  await expect(monthly).toContainText('£90.00');
+  await page.getByRole('button',{name:'Jobs & invoices',exact:true}).click();
+  await expect(page.getByRole('button',{name:/December 2026.*Jobs recorded £90.00/})).toBeVisible();
+  expect(await page.locator('body').evaluate(node=>node.scrollWidth)).toBeLessThanOrEqual(320);
 });

@@ -9,7 +9,6 @@ const modal = document.querySelector("#dialog-content");
 const fileInput = document.querySelector("#backup-file");
 const months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 const tabNames = ["resumo","trabalhos","invoices","accounting","clientes","dados"];
-const columns = ["Work completed","Invoiced by service month","Received by payment date (gross)","Balance by service month"];
 const entity = {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"};
 const h = text => String(text ?? "").replace(/[&<>"']/g, character=>entity[character]);
 const button = (label,action,key="",variant="") => `<button type="button" class="${variant}" data-action="${action}" data-key="${h(key)}">${label}</button>`;
@@ -29,9 +28,9 @@ try {
 } catch {
   error = "Your records could not be loaded. Check your browser storage or import a backup before adding new records.";
 }
-const [currentYear,currentMonth] = today().split("-");
-const overviewPeriod = {year:currentYear, month:currentMonth};
-const jobPeriodFilter = {year:currentYear, month:currentMonth};
+const overviewPeriod = {year:"", month:""};
+const jobPeriodFilter = {year:"", month:""};
+let overviewSeries="cash";
 let toastTimeout;
 const invoiceFilters = {status:"all", search:"", year:"", month:""};
 const jobFilters = {search:"",client:"",billing:""};
@@ -105,6 +104,7 @@ function periodFilters({year:selectedYear,month:selectedMonth}) {
     for(const payment of invoice.payments) years.add(payment.date.slice(0,4));
   }
   for(const payment of state.paymentEvents ?? []) if(!payment.reverses) years.add(payment.date.slice(0,4));
+  for(const entry of books(state).entries) if(entry.date) years.add(entry.date.slice(0,4));
   return `<div class="filters"><label><span id="year-label">Year</span> <select id="year" aria-labelledby="year-label"><option value="">All periods</option>${[...years].sort().reverse().map(value=>`<option ${value===selectedYear?"selected":""}>${value}</option>`).join("")}</select></label>
   <label><span id="month-label">Month</span> <select id="month" aria-labelledby="month-label" ${!selectedYear ? "disabled" : ""}><option value="" ${selectedMonth===""?"selected":""}>All months</option>${months.map((name,index)=>{
     const value=String(index+1).padStart(2,"0");
@@ -133,38 +133,86 @@ function workTable(jobs,editable=false) {
 function sortedJobs() {
   return [...state.jobs].sort((a,b)=>jobPeriod(b).localeCompare(jobPeriod(a)) || b.date.localeCompare(a.date));
 }
-function receivablesPanel() {
-  const [current,...late] = receivables(state,state.invoices);
-  const overdue=late.reduce((total,amount)=>total+amount,0);
-  const values=[current,...late];
+function receivablesPanel(values) {
   const max=Math.max(1,...values);
   const labels=["Not yet overdue","1–15 days","16–30 days","31–45 days","Over 45 days"];
-  return `<section class="panel collection-panel">
-    <header class="panel-head"><div><h2>To collect</h2><p class="muted small">Unpaid balances across all service periods</p></div><strong class="collection-total">${gbp(current+overdue)}</strong></header>
-    <div class="collection-totals"><div><span>Not yet overdue</span><strong>${gbp(current)}</strong></div><div><span>Overdue</span><strong>${gbp(overdue)}</strong></div></div>
+  return `<details class="panel overview-detail"><summary>Outstanding by due date</summary>
     <ul class="aging-list" aria-label="Balances by days overdue">${values.map((amount,i)=>`<li><span>${labels[i]}</span><span aria-hidden="true" class="aging-track"><span class="${i?"late":""}" style="width:${(amount*100/max).toFixed(3)}%"></span></span><strong>${gbp(amount)}</strong></li>`).join("")}</ul>
-  </section>`;
+  </details>`;
+}
+function cashSummary(rows) {
+  return rows.reduce((totals,row)=>{
+    if(row.kind==="income") totals.in+=bankAmount(row);
+    if(row.kind==="expense" || row.kind==="refund") totals.out-=bankAmount(row);
+    if(row.kind==="advance") totals.unallocated+=bankAmount(row);
+    if(row.kind==="transfer") totals.transfers+=bankAmount(row);
+    return totals;
+  },{in:0,out:0,unallocated:0,transfers:0});
+}
+function overviewChart(records,dates,current) {
+  const year=overviewPeriod.year;
+  const earliest=dates[0] ?? current;
+  const dateAt=offset=>new Date(Date.UTC(Number(current.slice(0,4)),Number(current.slice(5))-1+offset,1)).toISOString().slice(0,7);
+  const byYear=!year && (earliest<dateAt(-11) || (dates.at(-1) ?? current)>current);
+  const periods=year ? months.map((_,i)=>daysForMonth(year,i+1)) :
+    byYear ? [...new Set([current,...dates].map(value=>value.slice(0,4)))].sort() :
+    Array.from({length:12},(_,i)=>dateAt(i-11)).filter(value=>value>=earliest || value>=dateAt(-5));
+  const cash=overviewSeries==="cash";
+  const labels=cash ? ["Money in","Money out"] : ["Jobs recorded","Invoiced"];
+  const groups=periods.map(key=>{
+    if(!cash) return report(state,key).slice(0,2);
+    const totals=cashSummary(records.filter(row=>row.date.startsWith(key)));
+    return [totals.in,totals.out];
+  });
+  const max=Math.max(1,...groups.flat().map(Math.abs));
+  const hasNegative=groups.some(group=>group.some(value=>value<0));
+  return `<section class="panel overview-chart" aria-labelledby="overview-chart-title">
+    <div class="panel-head"><div><h2 id="overview-chart-title">${cash?"Cash flow":"Jobs and invoicing"}</h2>
+    <p class="muted small">${year ? "Months in "+year : byYear ? "All periods by year" : "Monthly activity"} · GBP</p></div></div>
+    <div class="form-body">
+      <div class="filter-chips overview-chart-controls" role="group" aria-label="Chart">
+        <button type="button" data-action="overview-series" data-key="cash" aria-pressed="${cash}">Cash flow</button>
+        <button type="button" data-action="overview-series" data-key="work" aria-pressed="${!cash}">Jobs &amp; invoices</button>
+      </div>
+      <div class="overview-legend">${labels.map(label=>`<span>${label}</span>`).join("")}</div>
+      ${groups.some(group=>group.some(Boolean)) ? `<div class="overview-plot-scroll"><div class="overview-plot ${hasNegative?"has-negative":""}" style="--points:${periods.length}">
+      ${periods.map((key,i)=>{
+        const label=key.length===4 ? key : monthLabel(key);
+        const description=label+" · "+groups[i].map((value,j)=>labels[j]+" "+gbp(value)).join(" · ");
+        return `<button type="button" class="overview-point" data-action="view-month" data-key="${key}" aria-pressed="${period()===key}"
+          title="${h(description)}" aria-label="${h(description)}"><span class="overview-bars" aria-hidden="true">
+          ${groups[i].map(value=>`<span class="overview-bar-track"><span class="overview-bar ${value<0?"negative":""}" style="--bar:${Math.abs(value)/max*100}%"></span></span>`).join("")}</span>
+          <span>${key.length===4 ? key : months[Number(key.slice(5))-1].slice(0,3)+(year ? "" : " "+key.slice(2,4))}</span></button>`;
+      }).join("")}</div></div>` : '<p class="muted small chart-empty">No values recorded for this chart yet.</p>'}
+      <details class="overview-values"><summary>View chart values</summary>${table([[byYear?"Year":"Month"],...labels.map(label=>[label,"num"])],
+        periods.map((key,i)=>`<tr><td>${key.length===4?key:monthLabel(key)}</td>${groups[i].map(value=>`<td class="num">${gbp(value)}</td>`).join("")}</tr>`).join(""))}</details>
+    </div></section>`;
 }
 function overview() {
-  const jobs=sortedJobs().filter(job=>belongs(jobPeriod(job)));
-  const summaryYear=overviewPeriod.year || today().slice(0,4);
-  const annual=months.map((name,i)=>{
-    const value=daysForMonth(summaryYear,i+1);
-    return `<tr class="${value===period()?"active-month":""}"><td>${button(name,"view-month",value,"quiet inline")}</td>
-    ${report(state,value).map(cents=>`<td class="num">${gbp(cents)}</td>`).join("")}</tr>`;
-  }).join("");
-  return heading("Overview","Track your jobs and payments.")+
+  const current=today().slice(0,7);
+  const jobs=sortedJobs();
+  const thisMonth=jobs.filter(job=>jobPeriod(job)===current);
+  const selected=period();
+  const records=ledger(state);
+  const dates=[...jobs.map(jobPeriod),...state.invoices.filter(invoice=>invoice.issued).map(invoice=>invoice.period),
+    ...records.map(row=>row.date.slice(0,7))].sort();
+  const cash=cashSummary(records.filter(row=>row.date.startsWith(selected)));
+  const [worked,billed,received]=report(state,selected);
+  const balances=receivables(state,state.invoices.filter(invoice=>belongs(invoice.period)));
+  const due=balances.reduce((sum,value)=>sum+value,0), late=due-balances[0];
+  const metrics=[["Jobs recorded",worked],["Invoiced after credits",billed],["Outstanding",due],["Net recorded cash",cash.in-cash.out]];
+  return heading("Overview","Jobs, invoices and recorded cash movement.")+
     periodFilters(overviewPeriod)+
     (!state.settings.name || !state.clients.length ? `<div class="notice"><strong>Set up your first invoice</strong><p class="small">Add your business details and a client to get started.</p><div class="actions">${button("My details","go","dados","quiet")}</div></div>` : "")+
-    `<section class="metrics" aria-label="Period totals">${report(state,period()).map((amount,i)=>`<article class="metric"><span>${columns[i]}</span><strong>${gbp(amount)}</strong></article>`).join("")}</section>
-    ${receivablesPanel()}
-    <section class="panel"><div class="panel-head"><h2>Recent invoices</h2><a href="#invoices">View invoices</a></div>
-    ${invoiceList(state.invoices.filter(i=>belongs(i.period)).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,4))}
-    </section>
-    <section class="panel"><div class="panel-head"><div><h2>Recent jobs</h2><p class="muted small">${overviewPeriod.month ? monthLabel(period()) : overviewPeriod.year || "All periods"}</p></div><a href="#trabalhos">View jobs</a></div>
-    ${jobs.length ? workTable(jobs.slice(0,5)) : empty("No jobs in this period","Jobs for the selected period will appear here.")}</section>
-    <section class="panel"><div class="panel-head"><div><h2>Annual summary · ${summaryYear}</h2><p class="muted small">Work and invoices by service month. Receipts by payment date.</p></div></div>
-    ${table([["Month"],...columns.map(c=>[c,"num"])],annual,"overview-table")}</section>`;
+    `<section class="metrics" aria-label="Period totals">${metrics.map(([label,amount])=>`<article class="metric"><span>${label}</span><strong>${gbp(amount)}</strong>${label==="Outstanding"?`<small>${gbp(late)} overdue</small>`:""}</article>`).join("")}</section>
+    <section class="panel overview-current" aria-labelledby="month-jobs-title"><div class="panel-head"><div><h2 id="month-jobs-title">Jobs this month</h2>
+    <p class="muted small">${monthLabel(current)} · ${thisMonth.length} ${thisMonth.length===1?"job":"jobs"}</p></div><strong>${gbp(thisMonth.reduce((total,job)=>total+jobTotal(job),0))}</strong></div>
+    <div class="form-body"><details><summary>View this month’s jobs</summary>${thisMonth.length ? workTable(thisMonth) : '<p class="muted small">No jobs recorded this month.</p>'}</details></div></section>
+    ${overviewChart(records,dates,current)}
+    ${receivablesPanel(balances)}
+    <details class="panel overview-detail"><summary>Period totals breakdown</summary><dl class="overview-breakdown">
+      ${[["Invoice payments received (gross)",received],["Money in",cash.in],["Money out",cash.out],["Unallocated receipts",cash.unallocated],["Transfers (net)",cash.transfers]].map(([label,amount])=>`<div><dt>${label}</dt><dd>${gbp(amount)}</dd></div>`).join("")}</dl>
+    <p class="muted small">Cash includes recorded business receipts, expenses and refunds. Transfers and unallocated receipts are shown separately.</p></details>`;
 }
 function jobResults() {
   const selectedPeriod=jobsPeriod();
@@ -788,7 +836,17 @@ const actions = {
   },
 
   go:key=>{close();navigate(key);},
-  "view-month":key=>{[overviewPeriod.year,overviewPeriod.month]=key.split("-");render();},
+  "view-month":key=>{
+    const [year,month=""]=key.split("-");
+    Object.assign(overviewPeriod,{year,month});
+    render();
+    root.querySelector(".overview-point[aria-pressed='true']")?.focus({preventScroll:true});
+  },
+  "overview-series":key=>{
+    overviewSeries=key;
+    render();
+    root.querySelector(".overview-chart-controls [aria-pressed='true']")?.focus({preventScroll:true});
+  },
   close,
   "invoice-filter":key=>{invoiceFilters.status=key;render();},
   "client-filter":key=>{customerFilters.open=key==="open";render();},
