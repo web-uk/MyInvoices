@@ -23,8 +23,9 @@ try {
 } catch {
   error = "Your records could not be loaded. Check your browser storage or import a backup before adding new records.";
 }
-let year = today().slice(0,4);
-let month = today().slice(5,7);
+let [year,month] = today().split("-");
+let jobsYear = year;
+let jobsMonth = month;
 let toastTimeout;
 const invoiceFilters = {status:"all", search:""};
 const customerFilters = {open:false,search:""};
@@ -72,20 +73,22 @@ function navigate(tab) {
 }
 const currentTab = () => range.has(location.hash.slice(1)) ? location.hash.slice(1) : "resumo";
 const period = () => month ? year+"-"+month : year;
+const jobsPeriod = () => jobsMonth ? jobsYear+"-"+jobsMonth : jobsYear;
 const belongs = value => value.startsWith(period());
 const clientName = key => state.clients.find(client=>client.id===key)?.name || "Client";
 const attachedJobs = () => new Map(state.invoices.flatMap(invoice=>invoice.jobs.map(job=>[job,invoice])));
 function heading(title,description,actions="") {
   return `<header class="hero"><div><h1>${title}</h1><p class="muted">${description}</p></div><div class="actions">${actions}</div></header>`;
 }
-function filters() {
-  const years=new Set([today().slice(0,4),year,String(Number(today().slice(0,4))-1),String(Number(today().slice(0,4))+1)]);
+function filters(selectedYear=year,selectedMonth=month,allMonths="All months") {
+  const currentYear=Number(today().slice(0,4));
+  const years=new Set([String(currentYear),selectedYear,String(currentYear-1),String(currentYear+1)]);
   state.jobs.forEach(j=>years.add(jobPeriod(j).slice(0,4)));
   state.invoices.forEach(i=>years.add(i.period.slice(0,4)));
-  return `<div class="filters"><label>Year <select id="year">${[...years].sort().reverse().map(value=>`<option ${value===year?"selected":""}>${value}</option>`).join("")}</select></label>
-  <label>Month <select id="month"><option value="">All months</option>${months.map((name,index)=>{
+  return `<div class="filters"><label><span id="year-label">Year</span> <select id="year" aria-labelledby="year-label">${[...years].sort().reverse().map(value=>`<option ${value===selectedYear?"selected":""}>${value}</option>`).join("")}</select></label>
+  <label><span id="month-label">Month</span> <select id="month" aria-labelledby="month-label"><option value="" ${selectedMonth===""?"selected":""}>${allMonths}</option>${months.map((name,index)=>{
     const value=String(index+1).padStart(2,"0");
-    return `<option value="${value}" ${value===month?"selected":""}>${name}</option>`;
+    return `<option value="${value}" ${value===selectedMonth?"selected":""}>${name}</option>`;
   }).join("")}</select></label></div>`;
 }
 function empty(title,description,actions="") {
@@ -144,12 +147,14 @@ function overview() {
     ${table([["Month"],...columns.map(c=>[c,"num"])],annual,"overview-table")}</section>`;
 }
 function jobsPage() {
-  const jobs=sortedJobs().filter(job=>belongs(jobPeriod(job)));
-  const total=state.jobs.reduce((sum,job)=>sum+jobTotal(job),0);
+  const selectedPeriod=jobsPeriod();
+  const jobs=sortedJobs().filter(job=>jobPeriod(job).startsWith(selectedPeriod));
+  const total=jobs.reduce((sum,job)=>sum+jobTotal(job),0);
+  const label=jobsMonth ? monthLabel(selectedPeriod) : `Full year ${jobsYear}`;
   return heading("Jobs","Track services, rates and dates.",button("+ Job","new-job","","primary"))+
-    `<section class="metric jobs-total" aria-labelledby="jobs-total-title"><h2 id="jobs-total-title">All-time jobs total</h2><strong>${gbp(total)}</strong></section>`+
-    filters()+`<section class="panel"><div class="panel-head"><h2>${jobs.length===1 ? "1 job" : jobs.length+" jobs"}</h2><div class="actions">${button("Create invoice","new-invoice")}</div></div>
-    ${jobs.length ? workTable(jobs,true) : empty("No jobs in this period","Add a job or choose a different month.")}</section>`;
+    `<section class="metric jobs-total" aria-labelledby="jobs-total-title"><h2 id="jobs-total-title">Jobs total</h2><span>${label}</span><strong>${gbp(total)}</strong></section>`+
+    filters(jobsYear,jobsMonth,"Full year")+`<section class="panel"><div class="panel-head"><h2>${jobs.length===1 ? "1 job" : jobs.length+" jobs"}</h2><div class="actions">${button("Create invoice","new-invoice")}</div></div>
+    ${jobs.length ? workTable(jobs,true) : empty("No jobs in this period","Add a job or choose a different period.")}</section>`;
 }
 function invoiceList(invoices,emptyDescription="Check the selected period or choose jobs to create an invoice.") {
   if (!invoices.length) return empty("No invoices found",emptyDescription);
@@ -259,12 +264,17 @@ function clientForm(client={}) {
     </div><div class="actions"><button class="primary">Save client</button></div>${formError}</form>`);
 }
 const options = selected => state.clients.map(c=>`<option value="${h(c.id)}" ${c.id===selected?"selected":""}>${h(c.name)}</option>`).join("");
+function defaultServiceMonth() {
+  const currentMonth=today().slice(5,7);
+  if(currentTab()==="trabalhos") return jobsYear+"-"+(jobsMonth || currentMonth);
+  return month ? period() : today().slice(0,7);
+}
 function workForm(job={}) {
   if(!state.clients.length) {
     show("Add a client",'<p class="muted">Each job needs a client before it can be added to an invoice.</p><div class="actions">'+button("Add client","new-client","","primary")+"</div>");
     return;
   }
-  const serviceMonth=job.id ? jobPeriod(job) : (month ? period() : today().slice(0,7));
+  const serviceMonth=job.id ? jobPeriod(job) : defaultServiceMonth();
   const last = sortedJobs()[0];
   show(job.id?"Edit job":"Add job",`<form data-form="job" data-key="${h(job.id)}"><div class="form-grid">
     <label><span>Client</span><select name="client" required>${options(job.client || last?.client)}</select></label>
@@ -344,7 +354,7 @@ function invoiceForm(draft) {
   }
   if(!state.clients.length) { clientForm(); return; }
   const date=draft?.date || today();
-  const selectedMonth=draft?.period || (month?period():date.slice(0,7));
+  const selectedMonth=draft?.period || defaultServiceMonth();
   const available=sortedJobs().find(j=>jobPeriod(j)===selectedMonth && !attachedJobs().has(j.id));
   show(draft?"Edit draft":"Create invoice",`<form data-form="invoice" data-key="${h(draft?.id)}"><div class="form-grid">
   <label><span>Client</span><select name="client" required>${options(draft?.client.id || available?.client)}</select></label>
@@ -359,18 +369,20 @@ function invoiceForm(draft) {
   updateInvoiceJobs(modal.querySelector("form"));
 }
 function invoiceView(invoice) {
+  const balance=outstanding(invoice);
   const rows=invoice.lines.map(line=>`<tr><td>${h(line.site)}<span class="cell-detail">${[line.dates.map(dateLabel).join(", "), ...line.notes].filter(Boolean).map(h).join("<br>")}</span></td><td class="num">${line.qty}</td><td class="num">${gbp(line.amount)}</td></tr>`).join("");
   const transaction=invoice.payments.map(p=>`<tr><td>${dateLabel(p.date)}</td><td class="num">${gbp(p.amount)}</td><td class="num">${button("Remove","remove-payment",p.id,"quiet inline")}</td></tr>`).join("");
   show(h(invoice.number),`<p><strong>${h(invoice.client.name)}</strong> ${invoiceBadge(invoice)}</p>
     <p class="muted small">${monthLabel(invoice.period)} · Due date ${dateLabel(invoice.due)}</p>
     ${invoice.order ? `<p class="small">Purchase order <strong>${h(invoice.order)}</strong></p>` : ""}
     ${invoice.subject ? `<p class="small">${h(invoice.subject)}</p>` : ""}
+    ${invoice.issued ? `<div class="invoice-balance"><p>Received <strong>${gbp(paid(invoice))}</strong> · Balance <strong>${gbp(balance)}</strong></p>
+    ${balance>0 ? button("Mark as paid","mark-paid",invoice.id,"primary") : ""}</div>` : ""}
     ${table([["Service"],["Qty","num"],["Amount","num"]],rows+`<tr><td><strong>Total</strong></td><td></td><td class="num"><strong>${gbp(invoice.total)}</strong></td></tr>`)}
-    ${invoice.issued?`<p>Received <strong>${gbp(paid(invoice))}</strong> · Balance <strong>${gbp(outstanding(invoice))}</strong></p>`:""}
     <div class="actions">${button("Download PDF","download-pdf",invoice.id,"primary")}
     ${typeof navigator.share==="function" ? button("Share PDF","share-pdf",invoice.id):""}
     ${!invoice.issued ? button("Mark as issued","issue",invoice.id)+button("Edit draft","edit-invoice",invoice.id)+button("Delete draft","delete-invoice",invoice.id,"danger") :
-      button("Edit PDF","edit-issued-invoice",invoice.id)+(outstanding(invoice)>0 ? button("Record payment","payment",invoice.id) : "")}</div>
+      button("Edit PDF","edit-issued-invoice",invoice.id)+(balance>0 ? button("Record payment","payment",invoice.id) : "")}</div>
     ${transaction ? `<details class="details"><summary>Payment history</summary>${table([["Date"],["Amount","num"],["Actions","num"]],transaction)}</details>`:""}`);
 }
 const issuedLineDrafts = new WeakMap();
@@ -461,11 +473,14 @@ function issuedInvoiceForm(invoice) {
   lines.forEach(line=>addIssuedLine(form,line));
   updateIssuedJobOptions(form);
 }
-function paymentForm(invoice) {
-  show("Record payment",`<form data-form="payment" data-key="${h(invoice.id)}"><p class="muted form-note">Balance of ${gbp(outstanding(invoice))} on invoice ${h(invoice.number)}.</p><div class="form-grid">
-  ${field("Amount received (£)","amount",(outstanding(invoice)/100).toFixed(2),'required inputmode="decimal"')}
+function paymentForm(invoice,full=false) {
+  const balance=outstanding(invoice);
+  const title=full ? "Mark as paid" : "Record payment";
+  const summary=full ? `Record the remaining ${gbp(balance)} on invoice ${h(invoice.number)}.` : `Balance of ${gbp(balance)} on invoice ${h(invoice.number)}.`;
+  show(title,`<form data-form="payment" data-key="${h(invoice.id)}" ${full ? "data-full-payment" : ""}><p class="muted form-note">${summary}</p><div class="form-grid">
+  ${full ? "" : field("Amount received (£)","amount",(balance/100).toFixed(2),'required inputmode="decimal"')}
   ${field("Payment date","date",today(),"required","date")}
-  </div><div class="actions"><button class="primary">Save payment</button>${button("Back","view-invoice",invoice.id)}</div>${formError}</form>`);
+  </div><div class="actions"><button class="primary">${full ? "Confirm payment" : "Save payment"}</button>${button("Back","view-invoice",invoice.id)}</div>${formError}</form>`);
 }
 function download(blob,name) {
   const url=URL.createObjectURL(blob);
@@ -550,6 +565,7 @@ const actions = {
     updateIssuedJobOptions(form);
   },
   payment:key=>paymentForm(findInvoice(key)),
+  "mark-paid":key=>paymentForm(findInvoice(key),true),
   "download-pdf":key=>{const file=fileFor(findInvoice(key));download(file,file.name);},
   "share-pdf":async key=>{
     const file=fileFor(findInvoice(key));
@@ -593,8 +609,17 @@ document.addEventListener("click", async event=>{
 });
 document.addEventListener("change", event=>{
   const el=event.target;
-  if(el.id==="year") { year=el.value;render(); }
-  if(el.id==="month") { month=el.value;render(); }
+  if(el.id==="year" || el.id==="month") {
+    const isJobs=currentTab()==="trabalhos";
+    if(el.id==="year") {
+      if(isJobs) jobsYear=el.value;
+      else year=el.value;
+    } else {
+      if(isJobs) jobsMonth=el.value;
+      else month=el.value;
+    }
+    render();
+  }
   if(el.matches("[data-site-picker]") && el.value) el.form.elements.site.value=el.value;
   if(el.form?.dataset.form==="issued-invoice" &&
     (el.name==="period" || el.name==="retained-job" || el.matches("[data-issued-job-picker]"))) {
@@ -637,11 +662,11 @@ const forms = {
     const qty=Number(data.qty), rate=moneyInput(data.rate);
     if(!data.site || !validJobPeriod(data.period,data.date) || !Number.isFinite(qty) || qty<=0 || qty>10000 || !state.clients.some(c=>c.id===data.client)) throw Error("Check the client, site, quantity and service month. If you enter a service date, it must be in that month.");
     if(key && attachedJobs().has(key)) throw Error("This job is already linked to an invoice.");
-    [year,month]=data.period.split("-");
     save(draft=>{
       if(key) Object.assign(draft.jobs.find(j=>j.id===key),{...data,qty,rate});
       else draft.jobs.push({...data,id:id(),qty,rate});
-    },"Job saved.");
+    },"Job saved.",false);
+    if(!data.period.startsWith(jobsPeriod())) [jobsYear,jobsMonth]=data.period.split("-");
     close();
     navigate("trabalhos");
   },
@@ -703,8 +728,12 @@ const forms = {
     render();
     invoiceView(revised);
   },
-  payment(data,key) {
-    save(draft=>addPayment(draft.invoices.find(i=>i.id===key),moneyInput(data.amount),data.date),"Payment recorded.");
+  payment(data,key,form) {
+    const full=form.hasAttribute("data-full-payment");
+    save(draft=>{
+      const invoice=draft.invoices.find(i=>i.id===key);
+      addPayment(invoice,full ? outstanding(invoice) : moneyInput(data.amount),data.date);
+    },full ? "Invoice marked as paid." : "Payment recorded.");
     invoiceView(findInvoice(key));
   }
 };
@@ -732,3 +761,4 @@ fileInput.addEventListener("change",async()=>{
 });
 window.addEventListener("hashchange",render);
 render();
+document.body.classList.add("app-ready");

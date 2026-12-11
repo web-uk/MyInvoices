@@ -211,23 +211,47 @@ test('one job can be released from a grouped line on an older invoice', async ({
   expect(stored.invoices[0]).toMatchObject({jobs: ['job'], total: 24000, lines: [{jobs: ['job'], qty: 2}]});
 });
 
-test('the jobs total includes earlier periods and updates after saving and deleting a job', async ({page}) => {
+test('jobs start in the current month and the total follows the selected month or year', async ({page}) => {
   await page.clock.setFixedTime(new Date('2026-12-20T12:00:00Z'));
-  await openExisting(page, previousRecords(), 'trabalhos');
-  const total = page.getByRole('region', {name: 'All-time jobs total'});
-  await expect(total).toContainText('£240.00');
+  const state=previousRecords();
+  state.jobs.push({...state.jobs[0], id: 'previous-year', date: '2025-12-16', qty: 1});
+  await openExisting(page, state, 'trabalhos');
+  const total = page.getByRole('region', {name: 'Jobs total'});
+  const year = page.getByLabel('Year', {exact: true});
+  const month = page.getByLabel('Month', {exact: true});
+  await expect(total).toContainText('December 2026');
+  await expect(total).toContainText('£0.00');
   await expect(page.getByRole('heading', {name: '0 jobs'})).toBeVisible();
 
+  await month.selectOption('11');
+  await expect(total).toContainText('November 2026');
+  await expect(total).toContainText('£240.00');
+  await month.selectOption({label: 'Full year'});
+  await year.selectOption('2025');
+  await expect(total).toContainText('Full year 2025');
+  await expect(total).toContainText('£120.00');
+  await year.selectOption('2026');
+  await expect(total).toContainText('Full year 2026');
+  await expect(total).toContainText('£240.00');
+
   await page.getByRole('button', {name: '+ Job'}).click();
+  await expect(page.getByLabel('Service month')).toHaveValue('2026-12');
   await page.getByLabel('Site or service', {exact: true}).fill('December job');
   await page.getByLabel('Rate (£)').fill('73.50');
   await page.getByRole('button', {name: 'Save job'}).click();
   await expect(total).toContainText('£313.50');
+  await expect(month).toHaveValue('');
+  await page.getByRole('link', {name: 'Overview'}).click();
+  await page.getByLabel('Month', {exact: true}).selectOption('02');
+  await page.getByRole('link', {name: 'Jobs', exact: true}).click();
+  await expect(total).toContainText('£313.50');
+  await month.selectOption('12');
+  await expect(total).toContainText('£73.50');
 
   await page.getByRole('button', {name: 'Edit', exact: true}).click();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', {name: 'Delete', exact: true}).click();
-  await expect(total).toContainText('£240.00');
+  await expect(total).toContainText('£0.00');
   await expect(page.getByRole('heading', {name: '0 jobs'})).toBeVisible();
 });
 
@@ -262,4 +286,49 @@ test('All shows issued invoices across periods in issue order with their statuse
 
   await page.reload();
   await expect(rows).toHaveText([/INV-DRAFT/, /INV-000016/, /INV-2025/]);
+});
+
+test('marking an invoice paid records only its remaining balance and refreshes the list', async ({page}) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T12:00:00Z'));
+  const state = previousRecords();
+  await openExisting(page, state, 'invoices');
+  const row = page.getByRole('button', {name: /INV-000016/});
+  await expect(row).toContainText('Part-paid');
+  await row.click();
+  await page.getByRole('button', {name: 'Mark as paid'}).click();
+  await expect(page.getByText(/Record the remaining £140.00/)).toBeVisible();
+  await expect(page.getByLabel('Payment date')).toHaveValue('2026-12-11');
+  await page.getByRole('button', {name: 'Back', exact: true}).click();
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), storageKey)).toEqual(state);
+
+  await page.getByRole('button', {name: 'Mark as paid'}).click();
+  await page.getByLabel('Payment date').fill('2026-12-10');
+  await page.getByRole('button', {name: 'Confirm payment'}).click();
+  await expect(page.getByRole('dialog').locator('.pill')).toHaveText('Paid');
+  await expect(page.getByRole('button', {name: 'Mark as paid'})).toBeHidden();
+  await page.getByRole('button', {name: 'Close', exact: true}).click();
+  await expect(row.locator('.pill')).toHaveText('Paid');
+  const stored=parseBackup(await page.evaluate(key => localStorage.getItem(key), storageKey));
+  expect(stored.invoices[0].payments).toMatchObject([
+    state.invoices[0].payments[0], {amount: 14000, date: '2026-12-10'},
+  ]);
+});
+
+test('the app entrance plays once and respects reduced motion', async ({page}) => {
+  await page.emulateMedia({reducedMotion: 'no-preference'});
+  await page.addInitScript(() => {
+    window.entrances=0;
+    document.addEventListener('animationstart', event => {
+      if(event.target.id==='app' && event.animationName==='app-enter') window.entrances++;
+    });
+  });
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => window.entrances)).toBe(1);
+  await page.getByRole('link', {name: 'Jobs', exact: true}).click();
+  await expect(page.getByRole('heading', {name: 'Jobs', exact: true})).toBeVisible();
+  await expect.poll(() => page.locator('#app').evaluate(el => el.getAnimations().length)).toBe(0);
+  expect(await page.evaluate(() => window.entrances)).toBe(1);
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  await page.reload();
+  await expect(page.locator('#app')).toHaveCSS('animation-name', 'none');
 });

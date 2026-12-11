@@ -90,6 +90,32 @@ main{margin-left:222px;min-height:100vh;padding:32px clamp(20px,3.4vw,55px) 45px
 }
 
 .jobs-total { margin-bottom: 16px; }
+.jobs-total h2 + span { display: block; margin-top: 4px; }
+.filters label > span { margin: 0; }
+
+.invoice-balance {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--accent-light);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app-ready .brand { animation: app-enter 320ms ease-out; }
+  .app-ready #app { animation: app-enter 420ms cubic-bezier(.2,.75,.25,1); }
+  .invoice-balance { animation: app-enter 220ms ease-out; }
+}
+
+@keyframes app-enter {
+  from { opacity: .35; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 
 .issued-section {
   margin-top: 14px;
